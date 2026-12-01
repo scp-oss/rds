@@ -118,11 +118,12 @@ function Get-HwInfo {
     } catch {}
     try { $h.logged_user = [string](Get-WmiObject Win32_ComputerSystem).UserName } catch {}
     # Windows activation: LicenseStatus 0 unlicensed, 1 licensed, 2-6 grace/notification; channel from Description
-    $h.act_status = ''; $h.act_channel = ''; $h.act_kms = ''; $h.act_grace = ''
+    $h.act_status = ''; $h.act_channel = ''; $h.act_kms = ''; $h.act_grace = ''; $winBest = $null; $offBest = $null
     try {
         $lp = @(Get-WmiObject SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction Stop)
         $best = $null; foreach ($x in $lp) { if ($best -eq $null -or [int]$x.LicenseStatus -eq 1) { $best = $x } }
         if ($best) {
+            $winBest = $best
             $h.act_status = [string][int]$best.LicenseStatus
             $ds = [string]$best.Description
             if ($ds -match 'VOLUME_KMSCLIENT') { $h.act_channel = 'KMS' } elseif ($ds -match 'VOLUME_MAK') { $h.act_channel = 'MAK' }
@@ -154,8 +155,11 @@ function Get-HwInfo {
         foreach ($cls in @('SoftwareLicensingProduct', 'OfficeSoftwareProtectionProduct')) {
             try { $op += @(Get-WmiObject $cls -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" -ErrorAction Stop) } catch {}
         }
-        $best = $null; foreach ($x in $op) { if ($best -eq $null -or [int]$x.LicenseStatus -eq 1) { $best = $x } }
+        # main licence: the Office suite itself (not Project/Visio installed next to it), activated first
+        $script:OffAll = $op; $best = $null; $bs = -1
+        foreach ($x in $op) { $sc = 0; if ([int]$x.LicenseStatus -eq 1) { $sc += 2 }; if ([string]$x.Name -notmatch 'Project|Visio') { $sc += 1 }; if ($sc -gt $bs) { $best = $x; $bs = $sc } }
         if ($best) {
+            $offBest = $best
             $h.office_status = [string][int]$best.LicenseStatus
             $ds = [string]$best.Description
             if ($ds -match 'VOLUME_KMSCLIENT') { $h.office_channel = 'KMS' } elseif ($ds -match 'VOLUME_MAK') { $h.office_channel = 'MAK' }
@@ -185,7 +189,54 @@ function Get-HwInfo {
         elseif (-not $best -and $h.office_name -match '365') { $h.office_status = 'sub' }   # Microsoft 365: licence lives in the user's account
         elseif (-not $best -and $h.office_name) { $h.office_status = '0' }                      # installed, no product key
     } catch {}
+    try { $ks = Get-Keys $winBest $offBest; foreach ($kk in @($ks.Keys)) { $h[$kk] = [string]$ks[$kk] } } catch {}
     return $h
+}
+# product keys: the installed key is decoded from DigitalProductId (registry) and sent only when its last
+# 5 characters match the licensing service's PartialProductKey; the BIOS (OEM) key comes from OA3; Product ID as in Settings
+function Key-Decode([byte[]]$id, [int]$off) {
+    if (-not $id -or $id.Length -lt ($off + 15)) { return '' }
+    $b = New-Object byte[] 15; [Array]::Copy($id, $off, $b, 0, 15)
+    $win8 = [int]([math]::Floor($b[14] / 6)) -band 1
+    $b[14] = ($b[14] -band 0xF7) -bor (($win8 -band 2) * 4)
+    $chars = 'BCDFGHJKMPQRTVWXY2346789'; $key = ''; $last = 0
+    for ($i = 24; $i -ge 0; $i--) {
+        $cur = 0
+        for ($x = 14; $x -ge 0; $x--) { $cur = $cur * 256 + $b[$x]; $b[$x] = [byte][math]::Floor($cur / 24); $cur = $cur % 24 }
+        $key = $chars[$cur] + $key; $last = $cur
+    }
+    if ($win8 -eq 1) { $key = $key.Substring(1, $last) + 'N' + $key.Substring($last + 1) }
+    return ($key.Substring(0, 5) + '-' + $key.Substring(5, 5) + '-' + $key.Substring(10, 5) + '-' + $key.Substring(15, 5) + '-' + $key.Substring(20, 5))
+}
+function Get-Keys([object]$winLic, [object]$offLic) {
+    $k = @{ win_key = ''; win_bios = ''; win_part = ''; win_pid = ''; off_key = ''; off_part = ''; off_pid = ''; off_more = '' }
+    try {
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $k.win_pid = [string]$cv.ProductId
+        if ($winLic) {
+            $k.win_part = [string]$winLic.PartialProductKey
+            $d = Key-Decode $cv.DigitalProductId 52
+            if ($d -and $k.win_part -and $d.EndsWith($k.win_part)) { $k.win_key = $d }
+        }
+    } catch {}
+    try { $k.win_bios = [string](Get-WmiObject SoftwareLicensingService -ErrorAction Stop).OA3xOriginalProductKey } catch {}
+    if ($offLic) {
+        # Product ID as in Office "About" / ospp.vbs PRODUCT ID is ProductKeyID2 (ProductKeyID is the long internal PID)
+        $k.off_part = [string]$offLic.PartialProductKey; $k.off_pid = [string]$offLic.ProductKeyID2
+        # other Office licences on this PC (Project, Visio...): name|product id|last 5 of key|status, one per line
+        $more = @(); foreach ($o in @($script:OffAll)) { if ($o -and [string]$o.ID -ne [string]$offLic.ID) { $more += (([string]$o.Name) + '|' + ([string]$o.ProductKeyID2) + '|' + ([string]$o.PartialProductKey) + '|' + [int]$o.LicenseStatus) } }
+        $k.off_more = ($more | Select-Object -First 6) -join "`n"
+        foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Office', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Office')) {
+            foreach ($reg in @(Get-ChildItem "$root\*\Registration\*" -ErrorAction SilentlyContinue)) {
+                $dp = $null; try { $dp = (Get-ItemProperty $reg.PSPath -ErrorAction Stop).DigitalProductID } catch {}
+                if (-not $dp) { continue }
+                foreach ($o in @(808, 52)) { $d = Key-Decode $dp $o; if ($d -and $k.off_part -and $d.EndsWith($k.off_part)) { $k.off_key = $d; break } }
+                if ($k.off_key) { break }
+            }
+            if ($k.off_key) { break }
+        }
+    }
+    return $k
 }
 # antivirus -> JSON array string: [{"name","enabled":true|false,"uptodate":true|false|null}]
 # workstations: root\SecurityCenter2 AntiVirusProduct (productState: byte 2 0x10 = on, byte 3 0x00 = signatures up to date);
@@ -329,7 +380,7 @@ function Get-ScannersJson {
     } catch {}
     return ('[' + ($items -join ',') + ']')
 }
-function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'bt_name', 'bt_state')) {
+function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'bt_name', 'bt_state', 'win_key', 'win_bios', 'win_part', 'win_pid', 'off_key', 'off_part', 'off_pid')) {
     $o = ''
     foreach ($k in $keys) { $o += (',"' + $k + '":' + (JStr ([string]$h[$k]))) }
     return $o

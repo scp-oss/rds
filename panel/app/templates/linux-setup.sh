@@ -1,7 +1,7 @@
 #!/bin/sh
 # RustDesk NETH для Linux: настройка сервера, пароль, регистрация в панели.
 # Вызывается из postinst пакета rustdesk-neth (от root, после запуска службы).
-API='__API__'; CFG='__CFG__'; TOKEN='__TOKEN__'; MASTER=__MASTER__
+API='__API__'; CFG='__CFG__'; TOKEN='__TOKEN__'; MASTER=__MASTER__; GROUP_B64='__GROUPB64__'   # группа из ссылки rd01/#группа
 RD=/usr/bin/rustdesk
 [ -x "$RD" ] || RD=$(command -v rustdesk)
 systemctl start rustdesk 2>/dev/null || true
@@ -34,7 +34,7 @@ EIP=""; BASE='__BASE__'
 if command -v curl >/dev/null 2>&1; then EIP=$(curl -fsS -m 10 "$BASE/whoami" 2>/dev/null); elif command -v wget >/dev/null 2>&1; then EIP=$(wget -qO- -T 10 "$BASE/whoami" 2>/dev/null); fi
 EIP=$(printf '%s' "$EIP" | tr -dc '0-9a-fA-F.:')
 AK=$(tr -dc 'A-Za-z0-9_-' < /usr/local/lib/rustdesk-neth/agent.key 2>/dev/null | cut -c1-100)   # переустановка: ключ агента этого ПК
-J=$(printf '{"token":"%s","akey":"%s","id":"%s","hostname":"%s","username":"%s","os":"linux","master":%s,"password":"%s","local_ip":"%s","ext_ip":"%s","mac":"%s","want_master":%s}' "$TOKEN" "$AK" "$ID" "$H" "$U" "$M" "$PW" "$LIP" "$EIP" "$MAC" "$([ "$MASTER" = 1 ] && echo true || echo false)")
+J=$(printf '{"token":"%s","group_b64":"%s","akey":"%s","id":"%s","hostname":"%s","username":"%s","os":"linux","master":%s,"password":"%s","local_ip":"%s","ext_ip":"%s","mac":"%s","want_master":%s}' "$TOKEN" "$GROUP_B64" "$AK" "$ID" "$H" "$U" "$M" "$PW" "$LIP" "$EIP" "$MAC" "$([ "$MASTER" = 1 ] && echo true || echo false)")
 OK=0
 if command -v curl >/dev/null 2>&1; then
   curl -fsS -m 20 -H 'Content-Type: application/json' -d "$J" "$API/api/rds/register" >/dev/null 2>&1 && OK=1
@@ -47,6 +47,6 @@ fi
 if command -v curl >/dev/null 2>&1; then curl -fsSL -m 30 "$BASE/hw.sh" 2>/dev/null | RD_ID="$ID" sh >/dev/null 2>&1; elif command -v wget >/dev/null 2>&1; then wget -qO- -T 30 "$BASE/hw.sh" 2>/dev/null | RD_ID="$ID" sh >/dev/null 2>&1; fi
 echo "=================================================="
 if [ $OK = 1 ]; then echo "RustDesk настроен. Ваш ID: $ID"
-else echo "RustDesk установлен, но сервер не ответил. Перешлите администратору: ID $ID ${PW:+пароль $PW}"; fi
+else echo "RustDesk установлен, но сервер не ответил. Перешлите администратору: ID $ID"; fi
 echo "=================================================="
 exit 0

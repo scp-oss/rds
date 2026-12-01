@@ -3,7 +3,7 @@
 # Запуск: двойной щелчок по «Install RustDesk.command» в образе .dmg
 #     или: curl -fsSL __BASE__/mac.sh__Q__ | sudo bash
 set -e
-BASE='__BASE__'; API='__API__'; CFG='__CFG__'; TOKEN='__TOKEN__'; MASTER=__MASTER__
+BASE='__BASE__'; API='__API__'; CFG='__CFG__'; TOKEN='__TOKEN__'; MASTER=__MASTER__; GROUP_B64='__GROUPB64__'   # группа из ссылки rd01/#группа
 if [ "$(id -u)" -ne 0 ]; then
   echo "Нужны права администратора — введите пароль от Mac."
   exec sudo /bin/bash "$0" "$@"
@@ -72,13 +72,13 @@ EIP=$(curl -fsS -m 10 "$BASE/whoami" 2>/dev/null | tr -dc '0-9a-fA-F.:')
 MAC=$(ifconfig "${IF:-en0}" 2>/dev/null | awk '/ether /{print $2; exit}')
 pmset -a womp 1 >/dev/null 2>&1   # «Пробуждение для доступа по сети»
 AK=$(tr -dc 'A-Za-z0-9_-' < "/Library/Application Support/RustDeskNETH/agent.key" 2>/dev/null | cut -c1-100)   # переустановка: ключ агента
-J=$(printf '{"token":"%s","akey":"%s","id":"%s","hostname":"%s","username":"%s","os":"macos","master":%s,"password":"%s","local_ip":"%s","ext_ip":"%s","mac":"%s","want_master":%s}' \
-     "$TOKEN" "$AK" "$ID" "$(scutil --get ComputerName 2>/dev/null | sed 's/["\\]//g')" "$U" "$M" "$PW" "$LIP" "$EIP" "$MAC" "$([ "$MASTER" = 1 ] && echo true || echo false)")
+J=$(printf '{"token":"%s","group_b64":"%s","akey":"%s","id":"%s","hostname":"%s","username":"%s","os":"macos","master":%s,"password":"%s","local_ip":"%s","ext_ip":"%s","mac":"%s","want_master":%s}' \
+     "$TOKEN" "$GROUP_B64" "$AK" "$ID" "$(scutil --get ComputerName 2>/dev/null | sed 's/["\\]//g')" "$U" "$M" "$PW" "$LIP" "$EIP" "$MAC" "$([ "$MASTER" = 1 ] && echo true || echo false)")
 if curl -fsS -m 20 -H 'Content-Type: application/json' -d "$J" "$API/api/rds/register" >/dev/null; then
   curl -fsSL -m 30 "$BASE/hw.sh" 2>/dev/null | RD_ID="$ID" sh >/dev/null 2>&1 || true   # железо
   echo; echo "Готово. Ваш ID: $ID"
 else
-  echo; echo "RustDesk установлен, но сервер не ответил. Перешлите администратору: ID $ID ${PW:+пароль $PW}"
+  echo; echo "RustDesk установлен, но сервер не ответил. Перешлите администратору: ID $ID"
 fi
 rm -rf "$T"
 # --- мастер разрешений: окна по шагам открывают нужные разделы настроек, тумблер включает сам пользователь

@@ -1,4 +1,4 @@
-param([string]$Stage = 'all', [string]$Dir = $env:TEMP)
+param([string]$Stage = 'all', [string]$Dir = $env:TEMP, [string]$Exe = '')
 # RustDesk NETH for Windows 7 / 8.1 / 10 / 11 (x64, x86, ARM64): download, install, server config, password, register.
 # ASCII only (PS 5.1 reads scripts as ANSI). PowerShell 2.0 compatible: no Invoke-WebRequest / Invoke-RestMethod / ConvertTo-Json.
 # Stages are run one by one by the NSIS installer: prep, download, install, config, register (state is kept in $Dir).
@@ -229,7 +229,16 @@ function Stage-Register {
     Log ('Local IP: ' + $lip + ', external IP: ' + $eip + ', MAC: ' + $mac)
     $ak = ''; $akf = Join-Path $env:ProgramData 'RustDeskNETH\agent.key'   # reinstall on the same PC: this PC's agent key
     if (Test-Path $akf) { try { $ak = ([IO.File]::ReadAllText($akf)) -replace '[^A-Za-z0-9_-]', '' } catch {} }
-    $body = '{"token":' + (JStr $TOKEN) + ',"akey":' + (JStr $ak) + ',"id":' + (JStr $id) + ',"hostname":' + (JStr $env:COMPUTERNAME) + ',"username":' + (JStr $env:USERNAME) +
+    # install via rd01/#group link: rd01 appends "RDSGRP1:<base64url>;" to the end of the .exe
+    $gb = ''
+    if ($Exe -and (Test-Path -LiteralPath $Exe)) {
+        try {
+            $fs = [IO.File]::OpenRead($Exe); $n = [Math]::Min(512, $fs.Length)
+            [void]$fs.Seek(-$n, [IO.SeekOrigin]::End); $buf = New-Object byte[] $n; [void]$fs.Read($buf, 0, $n); $fs.Close()
+            if ([Text.Encoding]::ASCII.GetString($buf) -match 'RDSGRP1:([A-Za-z0-9_-]{1,200});') { $gb = $Matches[1]; Log 'Group mark found in the installer' }
+        } catch { Log ('Group mark: ' + $_) }
+    }
+    $body = '{"token":' + (JStr $TOKEN) + ',"group_b64":' + (JStr $gb) + ',"akey":' + (JStr $ak) + ',"id":' + (JStr $id) + ',"hostname":' + (JStr $env:COMPUTERNAME) + ',"username":' + (JStr $env:USERNAME) +
             ',"os":"windows","master":' + $m + ',"password":' + (JStr $pw) +
             ',"local_ip":' + (JStr $lip) + ',"ext_ip":' + (JStr $eip) + ',"mac":' + (JStr $mac) + ',"want_master":' + $wm +
             (HwJson (Get-HwInfo) @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'bt_name', 'bt_state')) +
@@ -244,7 +253,7 @@ function Stage-Register {
         }
         if (-not $ok) { Start-Sleep -Seconds 3 }
     }
-    if ($ok) { $st = 'ok' } elseif ($pw) { $st = 'noreg:' + $pw } else { $st = 'noreg' }
+    if ($ok) { $st = 'ok' } else { $st = 'noreg' }   # password is never shown on screen
     if (Install-HwTask $BASE) { Log 'Hardware refresh task installed (startup + every 12 h)' } else { Log 'WARNING: hardware refresh task not installed' }
     Set-Content -Path $Result -Value @($id, $st, $rd) -Encoding Ascii   # 3rd line: NSIS opens RustDesk after the user presses OK
     # Installer downloaded from the admin panel: sign the RustDesk client in to the panel account

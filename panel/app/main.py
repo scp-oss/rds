@@ -95,7 +95,7 @@ with db() as c:
         installed_at bigint, sysinfo_at bigint, last_seen bigint, last_ip text, source text,
         group_name text default '', owner text default '', local_ip text default '', ext_ip text default '', mac text default '', want_master int)""")
     c.execute("alter table devices add column if not exists want_master int")
-    for col in ("disk", "nic", "hw_at", "hw_cpu", "hw_ram", "gpu", "printers", "pc_users", "logged_user", "scanners", "activation", "office", "office_detail", "board", "gpu_mem", "cpu_cores", "cpu_threads", "ram_type", "bt", "antivirus", "software", "sw_at", "cmd", "cmd_at", "cmd_result", "agent_at"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    for col in ("disk", "nic", "hw_at", "hw_cpu", "hw_ram", "gpu", "printers", "pc_users", "logged_user", "scanners", "activation", "office", "office_detail", "board", "gpu_mem", "cpu_cores", "cpu_threads", "ram_type", "bt", "antivirus", "software", "sw_at", "cmd", "cmd_at", "cmd_result", "agent_at", "keys"): c.execute(f"alter table devices add column if not exists {col} text default ''")
     c.execute("create table if not exists hw_history(id text, ts bigint, field text, old text, new text)")
     c.execute("create index if not exists hw_history_id on hw_history(id, ts)")
     c.execute("""create table if not exists users(
@@ -113,6 +113,7 @@ with db() as c:
     c.execute("alter table users add column if not exists role text default ''")
     c.execute("alter table users add column if not exists ad_roles text default '[]'")       # роли из сопоставления групп AD (пересчёт при входе)
     c.execute("alter table users add column if not exists ad_manual int default 0")          # доменный пользователь, одобренный вручную
+    c.execute("update users set note='' where source='ad' and note in ('из Active Directory', 'из Active Directory (одобрен)')")   # 1.0.5: вместо заметки — значок AD
     c.execute("alter table users add column if not exists manual_groups text default '[]'")  # его группы, заданные администратором
     c.execute("create table if not exists ad_maps(id bigserial primary key, ad_group text, panel_groups text default '[]', role text default '', created_at bigint)")
     c.execute("create table if not exists ad_pending(username text primary key, display_name text, ad_groups text default '[]', ip text, ts bigint, attempts int default 1)")       # смещение часов телефона, шагов по 30 с
@@ -127,6 +128,8 @@ with db() as c:
     c.execute("create table if not exists favs(username text, id text, primary key(username, id))")
     c.execute("create table if not exists groups(name text primary key, note text default '', created_at bigint)")
     c.execute("alter table groups add column if not exists role text default ''")
+    c.execute("alter table groups add column if not exists invite text default ''")   # код приглашения (вводят на rd01)
+    c.execute("update groups set invite='' where coalesce(invite,'')<>'' and invite !~ '^[0-9]+$'")   # были буквенные — теперь только цифры
     c.execute("create table if not exists user_groups(username text, group_name text, primary key(username, group_name))")
     c.execute("create table if not exists audit(ts bigint, kind text, id text, peer_id text, peer_name text, ip text, action text, raw text)")
     c.execute("create table if not exists settings(k text primary key, v text)")
@@ -138,6 +141,8 @@ with db() as c:
     for col in ("agent_key_sha", "agent_key_at", "agent_bind_until"): c.execute(f"alter table devices add column if not exists {col} text default ''")
     # компьютер может быть в нескольких группах; devices.group_name остаётся «первой группой» (для RustDesk API)
     c.execute("create table if not exists device_groups(id text, group_name text, primary key(id, group_name))")
+    # установка по ссылке rd01/#группа: кто и в какую группу скачивал установщик (для .deb/.pkg, куда группу не вписать)
+    c.execute("create table if not exists dl_groups(ip text primary key, group_name text, ts bigint)")
     c.execute("insert into device_groups(id, group_name) select id, group_name from devices where coalesce(group_name,'')<>'' on conflict do nothing")
     # имя и фамилия пользователя ПК: person — вписано вручную (ПК не в домене), person_ad — displayName из AD/FreeIPA
     for col in ("person", "person_ad"): c.execute(f"alter table devices add column if not exists {col} text default ''")
@@ -150,6 +155,8 @@ with db() as c:
         action text, status text, msg text default '', secret text, spec text, created_by text,
         created_at bigint, started_at bigint, finished_at bigint)""")
     c.execute("create index if not exists sw_jobs_dev on sw_jobs(device_id, status)")
+    c.execute("alter table sw_jobs add column if not exists tmo int")
+    c.execute("alter table sw_jobs add column if not exists sw_before text")   # список ПО до установки — чтобы узнать имя программы
     c.execute("alter table sw_packages add column if not exists post_script text default ''")
     c.execute("create index if not exists audit_ts on audit(ts)")
     c.execute("create index if not exists tokens_user on tokens(username)")
@@ -304,7 +311,7 @@ def ad_login(login, pw):
         if ex and manual: adm = int(is_admin or bool(ex["is_admin"]))
         if ex: c.execute("update users set display_name=?, is_admin=?, ad_roles=? where username=?", (disp or sam, adm, json.dumps(ad_roles), name))
         else: c.execute("insert into users(username, display_name, pw_hash, is_admin, group_name, note, created_at, source, ad_roles) values(?,?,?,?,'',?,?, 'ad', ?)",
-                        (name, disp or sam, "", adm, "из Active Directory", now(), json.dumps(ad_roles)))
+                        (name, disp or sam, "", adm, "", now(), json.dumps(ad_roles)))
         if manual: mapped = sorted(set(mapped) | set(_jl(ex["manual_groups"])), key=str.lower)
         set_user_groups(c, name, mapped)   # группы AD-пользователя: из AD (+ заданные администратором при одобрении)
     print(f"[ad] вход {name}: админ={is_admin} группы={mapped}", flush=True)
@@ -334,9 +341,9 @@ def _collector_ver(*names):
 HWV_WIN = _collector_ver("hw.ps1", "hw-core.ps1")
 HWV_UNIX = _collector_ver("hw.sh")
 
-def render(name, master, base=None, login_token="", login_user=""):
+def render(name, master, base=None, login_token="", login_user="", group=""):
     s = (TPL / name).read_text(encoding="utf-8")
-    for k, v in {"__LOGIN_TOKEN__": login_token, "__LOGIN_USER__": login_user, "__CFG__": config_string(), "__API__": API_URL, "__RDS__": RDS_HOST, "__TOKEN__": REG_TOKEN, "__BASE__": base or CLIENT_URL,
+    for k, v in {"__GROUPB64__": group_b64(group) if group else "", "__LOGIN_TOKEN__": login_token, "__LOGIN_USER__": login_user, "__CFG__": config_string(), "__API__": API_URL, "__RDS__": RDS_HOST, "__TOKEN__": REG_TOKEN, "__BASE__": base or CLIENT_URL,
                  "__MASTER__": ("$true" if master else "$false") if name.endswith(".ps1") else ("1" if master else "0"),
                  "__Q__": "" if master else "?master=0",
                  "__HWV__": HWV_WIN if name.endswith(".ps1") else HWV_UNIX,
@@ -736,7 +743,17 @@ async def register(req: Request):
     if not row or " / " not in (row["os"] or ""): f["os"] = clip(j.get("os"), 20)
     if not known: f["agent_bind_until"] = str(now() + 3600)
     upsert(i, **f); apply_hw(i, hw)
-    return {"ok": True}
+    # установка по ссылке rd01/#группа: метка из установщика, иначе — по IP, с которого скачали пакет
+    gb = re.sub(r"[^A-Za-z0-9_-]", "", str(j.get("group_b64") or ""))[:200]; grp = None
+    if gb:
+        try: grp = pub_group(base64.urlsafe_b64decode(gb + "=" * (-len(gb) % 4)).decode("utf-8"))
+        except Exception: grp = None
+    if not gb: grp = dl_group_for([req_ip(req), ip_ok(str(j.get("ext_ip") or ""))])   # метки нет — .deb/.pkg, скачанный по ссылке
+    if grp:
+        with db() as c:
+            cur = [r[0] for r in c.execute("select group_name from device_groups where id=?", (i,))]
+            if grp not in cur: set_dev_groups(i, cur + [grp], c)
+    return {"ok": True, "group": grp or ""}
 
 # ---------------------------------------------------------------- страница для клиентов (rd01)
 def client_only(req):
@@ -783,9 +800,117 @@ def dist(name):
     if not v or not (DIST / v / name).exists(): raise HTTPException(503, "Установщики ещё собираются, попробуйте через пару минут")
     return DIST / v / name
 
+# ---------------------------------------------------------------- установка сразу в группу (rd01/#группа)
+# Ссылку rd01…/#office страница превращает в /download/windows/office, /linux.sh/office и т.п.
+# Группа берётся только из уже существующих (без учёта регистра) — публичная ссылка новые группы не создаёт.
+GROUP_MARK = b"RDSGRP1:"      # Windows: «RDSGRP1:<base64url имени>;» в конце .exe — setup.ps1 читает хвост своего установщика
+DL_GROUP_TTL = 2 * 3600       # .deb/.pkg (готовые пакеты): группа по внешнему IP скачавшего, 2 часа
+
+def group_b64(name):
+    return base64.urlsafe_b64encode(str(name).encode("utf-8")).decode("ascii").rstrip("=")
+
+def pub_group(name):
+    """Имя группы из публичной ссылки → существующая группа панели или None."""
+    name = str(name or "").strip()
+    if not name or len(name) > 60 or not GROUP_RX.match(name): return None
+    with db() as c:
+        r = c.execute("select name from groups where lower(name)=lower(?) order by name limit 1", (name,)).fetchone()
+    return r[0] if r else None
+
+def req_ip(req):
+    return ip_ok((req.headers.get("cf-connecting-ip") if is_client_host(req) else "") or req.client.host) or ""
+
+def remember_dl_group(req, g):
+    ip = req_ip(req)
+    if not ip or not g: return
+    with db() as c:
+        c.execute("insert into dl_groups(ip, group_name, ts) values(?,?,?) on conflict(ip) do update set group_name=excluded.group_name, ts=excluded.ts",
+                  (ip, g, now()))
+
+def dl_group_for(ips):
+    ips = [x for x in ips if x]
+    if not ips: return None
+    with db() as c:
+        c.execute("delete from dl_groups where ts<?", (now() - DL_GROUP_TTL,))
+        r = c.execute(f"select group_name from dl_groups where ip in ({','.join('?' * len(ips))}) order by ts desc limit 1", ips).fetchone()
+    return pub_group(r[0]) if r else None
+
+# Приглашение в группу: код из цифр (длина 4 / 6 / 8 — Настройки → Установщики) вводят на rd01 в поле
+# «Код приглашения» — страница переходит на ссылку группы rd01/#группа. Неверные коды — неудачные попытки (лимит по IP).
+INVITE_ALPHA = "0123456789"
+INVITE_LENS = (4, 6, 8)
+
+def invite_len():
+    try: v = int(setting("invite_len", "6"))
+    except (TypeError, ValueError): v = 6
+    return v if v in INVITE_LENS else 6
+
+def invite_link(name):
+    return CLIENT_URL + "/#" + urllib.parse.quote(str(name).lower(), safe="")
+
+def new_invite(c):
+    import secrets
+    while True:
+        code = "".join(secrets.choice(INVITE_ALPHA) for _ in range(invite_len()))
+        if not c.execute("select 1 from groups where invite=?", (code,)).fetchone(): return code
+
+def group_invite(name, regen):
+    with db() as c:
+        r = c.execute("select name, coalesce(invite,'') as inv from groups where name=?", (name,)).fetchone()
+        if not r: raise HTTPException(404, "Группа не найдена")
+        code = r["inv"]
+        if regen or not code or len(code) != invite_len():
+            code = new_invite(c); c.execute("update groups set invite=? where name=?", (code, name))
+    return {"group": name, "code": code, "link": invite_link(name)}
+
+@app.get("/admin/api/groups/{name}/invite")
+def admin_group_invite(name: str, req: Request):
+    admin_only(req); return group_invite(name, False)
+
+@app.post("/admin/api/groups/{name}/invite")
+def admin_group_invite_new(name: str, req: Request):
+    """Новый код приглашения — старый перестаёт работать."""
+    admin_only(req); csrf(req); return group_invite(name, True)
+
+INVITE_COOLDOWN = 60          # после каждых 3 неверных кодов подряд: 60 с, затем 120, 180… (не больше 15 мин)
+COOLDOWNS = {}                # без Redis: ключ → время окончания паузы
+
+def cooldown_left(k):
+    t = _rcall(lambda r: r.ttl("rds:cd:" + k))          # Redis: -2 — ключа нет (паузы нет)
+    if t is not None: return max(0, int(t))
+    return max(0, int(COOLDOWNS.get(k, 0) - now()))
+
+def cooldown_set(k, sec):
+    if _rcall(lambda r: r.set("rds:cd:" + k, 1, ex=sec), False) is False: COOLDOWNS[k] = now() + sec
+
+@app.get("/api/invite/{code}")
+def invite_lookup(code: str, req: Request):
+    client_only(req); ip = req_ip(req) or "?"; key = "inv:" + ip; cd = "invcd:" + ip
+    left = cooldown_left(cd)
+    if left > 0: raise HTTPException(429, f"Слишком много неверных кодов. Попробуйте снова через {left} с", headers={"Retry-After": str(left)})
+    if fail_count(key) >= 20: raise HTTPException(429, "Слишком много попыток, подождите 15 минут", headers={"Retry-After": "900"})
+    code = "".join(ch for ch in str(code).lower() if ch in INVITE_ALPHA)[:20]
+    r = None
+    if len(code) >= min(INVITE_LENS):
+        with db() as c: r = c.execute("select name from groups where invite=?", (code,)).fetchone()
+    if not r:
+        fail_add(key); n = fail_count(key)
+        if n and n % 3 == 0:
+            sec = min(900, INVITE_COOLDOWN * (n // 3)); cooldown_set(cd, sec)
+            raise HTTPException(429, f"Слишком много неверных кодов. Попробуйте снова через {sec} с", headers={"Retry-After": str(sec)})
+        raise HTTPException(404, "Код не найден — проверьте и введите ещё раз")
+    fail_clear(key)
+    return {"group": r[0], "link": invite_link(r[0])}
+
+@app.get("/download/{kind}/{group}")
+def download_group(kind: str, group: str, req: Request, master: int = 1):
+    return download(kind, req, master, group)
+
 @app.get("/download/{kind}")
-def download(kind: str, req: Request, master: int = 1):
+def download(kind: str, req: Request, master: int = 1, group: str = ""):
     client_only(req)
+    g = pub_group(group) if group else None
+    if g and kind in ("deb", "mac"): remember_dl_group(req, g)   # готовые пакеты — метку не вписать, привязка по IP
     sfx = "" if master else "-OTP"; v = STATE["version"] or current_version() or "0"
     names = {"windows": f"RustDesk-Setup{sfx}.exe", "mac": f"RustDesk-Setup{sfx}.dmg",
              "deb": f"rustdesk-neth{sfx.lower()}_{v}_amd64.deb"}
@@ -793,6 +918,10 @@ def download(kind: str, req: Request, master: int = 1):
     if kind == "mac":   # .pkg собирается на macOS-VM (/opt/RDS/macbuild), если есть — отдаём его вместо .dmg
         pkg = D / "macpkg" / f"RustDesk-Setup{sfx}.pkg"
         if pkg.exists(): return FileResponse(pkg, filename=pkg.name, media_type="application/octet-stream")
+    if kind == "windows" and g:   # тот же установщик + метка группы в конце файла (NSIS хвост не проверяет)
+        data = dist(names[kind]).read_bytes() + b"\r\n" + GROUP_MARK + group_b64(g).encode("ascii") + b";\r\n"
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{names[kind]}"', "Cache-Control": "no-store"})
     return FileResponse(dist(names[kind]), filename=names[kind])
 
 STATIC = Path(__file__).parent / "static"
@@ -829,17 +958,24 @@ def hw_ps1(req: Request):
 def hw_sh(req: Request):
     client_only(req); return PlainTextResponse(render("hw.sh", True), headers={"Cache-Control": "no-store"})
 
+@app.get("/mac.sh/{group}")
+def mac_sh_group(group: str, req: Request, master: int = 1): return mac_sh(req, master, group)
+
 @app.get("/mac.sh")
-def mac_sh(req: Request, master: int = 1):
-    client_only(req); return PlainTextResponse(render("mac.sh", bool(master)))
+def mac_sh(req: Request, master: int = 1, group: str = ""):
+    client_only(req); g = pub_group(group) if group else None
+    return PlainTextResponse(render("mac.sh", bool(master), group=g or ""), headers={"Cache-Control": "no-store"})
+
+@app.get("/linux.sh/{group}")
+def linux_sh_group(group: str, req: Request, master: int = 1): return linux_sh(req, master, group)
 
 @app.get("/linux.sh")
-def linux_sh(req: Request, master: int = 1):
+def linux_sh(req: Request, master: int = 1, group: str = ""):
     """Универсальный установщик: Debian/Ubuntu/Astra, RHEL/CentOS/Fedora/РЕД ОС, SUSE, ALT, Arch; x86_64/aarch64/armv7."""
-    client_only(req)
-    head = render("linux.sh", bool(master))
-    body = render("linux-setup.sh", bool(master)).split("\n", 3)[3]   # без shebang и комментариев
-    return PlainTextResponse(head + "set +e\n" + body)
+    client_only(req); g = (pub_group(group) if group else None) or ""
+    head = render("linux.sh", bool(master), group=g)
+    body = render("linux-setup.sh", bool(master), group=g).split("\n", 3)[3]   # без shebang и комментариев
+    return PlainTextResponse(head + "set +e\n" + body, headers={"Cache-Control": "no-store"})
 
 @app.get("/", response_class=HTMLResponse)
 def index(req: Request):
@@ -849,7 +985,7 @@ def index(req: Request):
     v = STATE["version"] or current_version() or "—"
     return HTMLResponse(with_cookie_banner((TPL / "client.html").read_text(encoding="utf-8")
                         .replace("{{VER}}", v).replace("{{RDS}}", RDS_HOST).replace("{{KEY}}", server_key())
-                        .replace("{{API}}", API_URL).replace("{{BASE}}", CLIENT_URL)))
+                        .replace("{{API}}", API_URL).replace("{{BASE}}", CLIENT_URL).replace("{{CFG}}", config_string())))
 
 # ---------------------------------------------------------------- админка (rds)
 def admin_only(req, need_auth=True):
@@ -916,10 +1052,11 @@ def user_role_names(u):
 
 def perms(u):
     """Права пользователя = объединение шаблонов (свой, групп панели, групп AD) + старые галочки «Подключение»/«Пароли».
-    Тумблер «Прямое подключение» выключает всем (и админам) подключение и пароли."""
+    Тумблер «Прямое подключение» выключает всем (и админам) пароли: кнопка подключения остаётся,
+    но запрос уходит без пароля — пользователь ПК сам принимает подключение."""
     direct = setting("direct_connect", "1") == "1"
     if u["is_admin"]:
-        return {"admin": True, "direct": direct, **{k: True for k in PERM_KEYS}, "connect": direct, "password": direct}
+        return {"admin": True, "direct": direct, **{k: True for k in PERM_KEYS}, "connect": True, "password": direct}
     rs = roles_all(); ps = set()
     for n in user_role_names(u): ps |= set((rs.get(n) or {}).get("perms") or [])
     with db() as c:
@@ -928,7 +1065,7 @@ def perms(u):
     if u["can_connect"] or (g and g[0]): ps.add("connect")
     if u["can_password"] or (g and g[1]): ps.add("password")
     out = {"admin": False, "direct": direct, **{k: k in ps for k in PERM_KEYS}}
-    out["connect"] = direct and out["connect"]; out["password"] = direct and out["password"]
+    out["password"] = direct and out["password"]
     return out
 
 def need_perm(req, perm, device_id=None):
@@ -1416,6 +1553,55 @@ def office_text(j):
     parts = [name or "Microsoft Office", OFFICE_STATUS.get(st, "статус неизвестен")] + ([ch] if ch and st != "sub" else []) + ([f"сервер {kms}"] if kms and st != "vnext" else [])
     return " · ".join(parts)
 
+KEY_RX = re.compile(r"[A-Z0-9]{5}(-[A-Z0-9]{5}){4}"); PART_RX = re.compile(r"[A-Z0-9]{5}"); PID_RX = re.compile(r"[A-Z0-9][A-Z0-9-]{4,40}")
+def _keys(j):
+    """Ключи и коды продукта Windows/Office от агента — только в правильном формате."""
+    out = {}
+    for k, rx in (("win_key", KEY_RX), ("win_bios", KEY_RX), ("win_part", PART_RX), ("win_pid", PID_RX),
+                  ("off_key", KEY_RX), ("off_part", PART_RX), ("off_pid", PID_RX)):
+        v = str(j.get(k) or "").strip().upper()
+        out[k] = v if rx.fullmatch(v) else ""
+    more = []   # другие лицензии Office на ПК (Project, Visio): имя, код продукта, последние 5 символов ключа, статус
+    for line in str(j.get("off_more") or "").splitlines()[:6]:
+        p = (line.split("|") + ["", "", "", ""])[:4]
+        name = re.sub(r"[^\w ,.()+-]", "", p[0])[:120].strip(); pid = p[1].strip().upper(); part = p[2].strip().upper()
+        if name: more.append({"name": name, "pid": pid if PID_RX.fullmatch(pid) else "", "part": part if PART_RX.fullmatch(part) else "",
+                              "status": p[3].strip() if p[3].strip().isdigit() else ""})
+    out["off_more"] = more
+    return out
+
+# Общедоступные ключи KMS-клиента Office (GVLK, публикует Microsoft): у KMS-версий полный ключ на ПК не хранится,
+# но он один на редакцию — находим по последним 5 символам. Ключ из таблицы показываем, только если совпал хвост.
+OFFICE_GVLK = (
+    "XJ2XN-FW8RK-P4HMP-DKDBV-GCVGB", "V28N4-JG22K-W66P8-VTMGK-H6HGR", "FQQ23-N4YCY-73HQ3-FM9WC-76HF4",   # LTSC 2024: ProPlus, Std, Project Pro
+    "PD3TT-NTHQQ-VC7CY-MFXK3-G87F8", "B7TN8-FJ8V3-7QYCP-HQPMV-YY89G", "JMMVY-XFNQC-KK4HK-9H7R3-WQQTV",   # Project Std, Visio Pro, Visio Std
+    "FXYTK-NJJ8C-GB6DW-3DYQT-6F7TH", "KDX7X-BNVR8-TXXGX-4Q7Y8-78VT3", "FTNWT-C6WBT-8HMGF-K9PRX-QV9H8",   # LTSC 2021
+    "J2JDC-NJCYY-9RGQ4-YXWMH-T3D4T", "KNH8D-FGHT4-T8RK3-CTDYJ-FFHBJ", "MJVNY-BYWPY-CWV6J-2RKRT-4M8QG",
+    "NMMKJ-6RK4F-KMJVX-8D9MJ-6MWKP", "6NWWJ-YQWMR-QKGCB-6TMB3-9D9HK", "B4NPR-3FKK7-T2MBV-FRQ4W-PKD2B",   # 2019
+    "C4F7P-NCP8C-6CQPT-MQHV9-JXD2M", "9BGNQ-K37YR-RQHF2-38RQ3-7VCBB", "7TQNQ-K3YQQ-3PFH7-CCPPM-X4VQ2",
+    "XQNVK-8JYDB-WJ9W3-YJ8YR-WFG99", "JNRGM-WHDWX-FJJG3-K47QV-DRTFM", "YG9NW-3K39V-2T3HJ-93F3Q-G83KT",   # 2016
+    "GNFHQ-F6YQM-KQDGJ-327XX-KQBVC", "PD3PC-RHNGV-FXJ29-8JK7D-RJRJK", "7WHWN-4T7MP-G96JF-G33KR-W8GF4")
+def office_gvlk(part):
+    part = str(part or "").strip().upper()
+    return next((g for g in OFFICE_GVLK if part and g.endswith("-" + part)), "")
+
+def keys_view(raw, full):
+    """Для карточки ПК: администратору — полностью, остальным — только последние 5 символов."""
+    try: k = json.loads(raw or "{}")
+    except ValueError: k = {}
+    if not isinstance(k, dict): k = {}
+    def key(v, part):
+        v = str(v or ""); part = str(part or "") or v[-5:]
+        if full and v: return v
+        return ("•••••-•••••-•••••-•••••-" + part) if (v or part) else ""
+    off = str(k.get("off_key") or ""); gv = "" if off else office_gvlk(k.get("off_part"))
+    more = []
+    for m in [m for m in (k.get("off_more") or []) if isinstance(m, dict)][:6]:
+        g = office_gvlk(m.get("part")); more.append({**m, "key": key(g, m.get("part")), "gvlk": bool(g)})
+    return {"win_key": key(k.get("win_key"), k.get("win_part")), "win_bios": key(k.get("win_bios"), ""),
+            "win_pid": str(k.get("win_pid") or ""), "off_key": key(off or gv, k.get("off_part")), "off_gvlk": bool(gv),
+            "off_pid": str(k.get("off_pid") or ""), "full": bool(full), "off_more": more}
+
 REDIRECTED_RX = re.compile(r"\((перенаправлено|redirected)\b", re.I)
 
 def _printers(v):
@@ -1558,6 +1744,7 @@ def hw_fields(j):
     if activation_text(j): f["activation"] = activation_text(j)
     if "office_name" in j: f["office"] = office_text(j)   # новый сборщик прислал поле: пусто = Office удалили/нет
     if "office_detail" in j: f["office_detail"] = t("office_detail", 400)
+    if "win_part" in j: f["keys"] = json.dumps(_keys(j), ensure_ascii=False)   # новый сборщик: ключи и коды продукта
     for k in ("cpu_cores", "cpu_threads"):
         if k in j:
             try: f[k] = str(max(0, min(4096, int(str(j.get(k) or "0").strip() or 0)))) if str(j.get(k) or "").strip() else ""
@@ -1638,6 +1825,7 @@ async def hwinfo(req: Request):
     i, nk = agent_auth(j, bind=True)
     f = hw_fields(j); f.update({k: v for k, v in ip_fields(req).items() if k == "ext_ip" and "ext_ip" not in f})
     ch = apply_hw(i, f)
+    if "software" in f: _learn_names(i, f["software"])
     threading.Thread(target=ad_person, args=(i,), daemon=True).start()
     return {"ok": True, "updated": sorted(f), "changed": ch, **({"akey_new": nk} if nk else {})}
 
@@ -1658,7 +1846,7 @@ def ad_person(i):
 @app.get("/admin/api/devices/{i}/hw")
 def device_hw(i: str, req: Request):
     """Окно «Hardware»: железо, сеть, принтеры, пользователи и история изменений."""
-    need_perm(req, "hw", i)
+    u = need_perm(req, "hw", i)
     with db() as c:
         r = c.execute("select * from devices where id=?", (i,)).fetchone()
         if not r: raise HTTPException(404)
@@ -1678,7 +1866,7 @@ def device_hw(i: str, req: Request):
             "cpu": cpu_line(d.get("hw_cpu") or d.get("cpu") or "", d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
             "disk": d.get("disk") or "", "nic": short_nic_line(d.get("nic") or ""), "mac": d.get("mac") or "", "local_ip": d.get("local_ip") or "",
             "ext_ip": d.get("ext_ip") or "", "users": d.get("pc_users") or "", "logged_user": d.get("logged_user") or "",
-            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
+            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"]), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
             "from_rustdesk": not d.get("hw_cpu"),
             "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(),
             "cmd_win": f"iex ((New-Object Net.WebClient).DownloadString('{CLIENT_URL}/hw.ps1'))",
@@ -2344,7 +2532,7 @@ def _settings_out():
             "pwr_reboot_delay": pc["reboot_delay"], "pwr_message": pc["message"], "pwr_default_message": PWR_DEF_MSG,
             "agent_key_strict": agent_strict(), "agents_unbound": _agents_unbound(),
             "admin_2fa_required": setting("admin_2fa_required", "0") == "1", "ad_approval": setting("ad_approval", "0") == "1",
-            "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
+            "job_timeout_min": job_tmo(), "invite_len": invite_len(), "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
 
 # ---------------------------------------------------------------- резервные копии базы (делает служба rds-pg-backup на хосте, настройки — здесь)
 BACKUP_DIR = Path("/data/backup")
@@ -2555,6 +2743,18 @@ async def admin_settings_set(req: Request):
             except (TypeError, ValueError): raise HTTPException(400, msg)
             if not lo <= v <= hi: raise HTTPException(400, msg)
             upd[k] = str(v)
+    if "invite_len" in j:
+        try: v = int(j.get("invite_len"))
+        except (TypeError, ValueError): v = 0
+        if v not in INVITE_LENS: raise HTTPException(400, "Длина кода приглашения: 4, 6 или 8 цифр")
+        if v != invite_len():   # новая длина — все коды заменяются (выдаются заново при открытии «Приглашения»)
+            upd["invite_len"] = str(v)
+            with db() as c: c.execute("update groups set invite=''")
+    if "job_timeout_min" in j:
+        try: v = int(j.get("job_timeout_min"))
+        except (TypeError, ValueError): raise HTTPException(400, "Тайм-аут — целое число минут")
+        if not 5 <= v <= 480: raise HTTPException(400, "Тайм-аут установщика: от 5 до 480 минут")
+        upd["job_timeout_min"] = str(v)
     for k in ("pwr_shutdown_delay", "pwr_reboot_delay"):
         if k in j:
             try: v = int(j.get(k))
@@ -2695,7 +2895,7 @@ async def admin_ad_pending(name: str, req: Request):
         if ex and (ex["source"] or "local") != "ad": raise HTTPException(400, "Есть локальный пользователь с таким логином")
         if not ex:
             c.execute("insert into users(username, display_name, pw_hash, is_admin, group_name, note, created_at, source) values(?,?,?,?,'',?,?, 'ad')",
-                      (name, p_["display_name"] or name, "", 1 if role == "admin" else 0, "из Active Directory (одобрен)", now()))
+                      (name, p_["display_name"] or name, "", 1 if role == "admin" else 0, "", now()))
         c.execute("update users set ad_manual=1, manual_groups=?, role=?, is_admin=? where username=?",
                   (json.dumps(groups, ensure_ascii=False), "" if role == "admin" else role, 1 if role == "admin" else 0, name))
         set_user_groups(c, name, groups); c.execute("delete from ad_pending where username=?", (name,))
@@ -2722,8 +2922,15 @@ async def admin_group_perms(name: str, req: Request):
 # ---------------------------------------------------------------- программы: каталог и развёртывание
 PKG_DIR = D / "pkgs"
 SW_KINDS = {"windows": ("msi", "exe", "ps1", "winget"), "linux": ("pkg", "script"), "mac": ("macpkg", "script")}
-SW_ACTIONS = ("install", "upgrade", "uninstall")
-JOB_TIMEOUT = 2 * 3600
+SW_ACTIONS = ("install", "upgrade", "uninstall", "auto")   # auto: стоит на ПК → обновить, нет → установить
+JOB_TIMEOUT = 2 * 3600   # запасной срок для заданий без tmo (поставлены до 1.0.5)
+def job_tmo():
+    """Тайм-аут установщика на ПК, минуты (☰ Настройки → Задания ПО); агент останавливает установщик по нему."""
+    try: v = int(setting("job_timeout_min", "30"))
+    except ValueError: v = 30
+    return max(5, min(480, v))
+STALE_SQL = "status='running' and started_at < ? - coalesce(tmo * 60 + 1800, %d)" % JOB_TIMEOUT   # тайм-аут агента + 30 мин на ответ
+STALE_MSG = "агент не сообщил результат (ПК выключен или агент старый)"
 
 def dev_platform(os_):
     o = (os_ or "").lower()
@@ -2734,6 +2941,49 @@ def _b64(v): return base64.b64encode(str(v or "").encode("utf-8")).decode()
 def _pkg_row(r):
     d = dict(r); d.pop("file", None); return d
 
+def _installed_on(c, dev, p):
+    """Стоит ли программа каталога на ПК — по списку установленного ПО от агента (имя для удаления или название)."""
+    need = (p["detect_name"] or p["name"] or "").strip().lower()
+    if not need: return False
+    r = c.execute("select software from devices where id=?", (dev,)).fetchone()
+    try: sw = json.loads((r["software"] if r else "") or "[]")
+    except ValueError: return False
+    return any(need in str((a or {}).get("n") or "").lower() for a in sw if isinstance(a, dict))
+
+def _sw_names(raw):
+    try: sw = json.loads(raw or "[]")
+    except (ValueError, TypeError): return []
+    return [str(a.get("n") or "").strip() for a in sw if isinstance(a, dict) and str(a.get("n") or "").strip()]
+
+def _base_name(n):
+    """«7-Zip 23.01 (x64)» → «7-Zip»: без версии имя подходит и к следующим версиям программы."""
+    b = re.sub(r"\s+v?\d+(\.\d+)+\b.*$", "", n).strip(" -–(")
+    return b if len(b) >= 3 else n
+
+def _best_name(new, *hints):
+    if len(new) == 1: return new[0]
+    words = {w for w in re.findall(r"\w{3,}", " ".join(h or "" for h in hints).lower())}
+    sc = sorted(((sum(w in n.lower() for w in words), n) for n in new), reverse=True)
+    return sc[0][1] if sc and sc[0][0] > 0 and (len(sc) == 1 or sc[0][0] > sc[1][0]) else ""
+
+def _learn_names(i, raw):
+    """Имя в «Установленное ПО» пустое → после успешной установки берём программу, которая появилась на ПК."""
+    after = _sw_names(raw)
+    if not after: return
+    with db() as c:
+        for j in c.execute("select id, package_id, sw_before from sw_jobs where device_id=? and status='ok' and sw_before is not null", (i,)).fetchall():
+            c.execute("update sw_jobs set sw_before=null where id=?", (j["id"],))
+            p = c.execute("select id, name, detect_name, file_name, source from sw_packages where id=?", (j["package_id"],)).fetchone()
+            if not p or (p["detect_name"] or "").strip(): continue
+            try: before = set(json.loads(j["sw_before"] or "[]"))
+            except ValueError: continue
+            pick = _best_name([n for n in after if n not in before], p["name"], p["file_name"], p["source"] if len(p["source"] or "") < 200 else "")
+            if not pick: continue
+            dn = _base_name(pick)[:200]
+            c.execute("update sw_packages set detect_name=? where id=? and coalesce(detect_name,'')=''", (dn, p["id"]))
+            c.execute("update sw_jobs set msg=coalesce(msg,'') || ? where id=?", (f" · на ПК появилась «{pick}» — имя «{dn}» записано в каталог", j["id"]))
+            print(f"[sw] {i}: программа каталога {p['id']} → имя «{dn}»", flush=True)
+
 def _job_spec(p, action):
     """Снимок того, что агенту надо сделать (правка программы в каталоге не меняет уже поставленные задания)."""
     return {"kind": p["kind"], "action": action, "src": p["source"] or "", "args": p["install_args"] or "",
@@ -2742,15 +2992,20 @@ def _job_spec(p, action):
 
 def _next_job(c, i):
     """Самое старое задание ПК в очереди → running; для агента всё в base64 (PowerShell 2.0 без JSON-парсера)."""
-    c.execute("update sw_jobs set status='error', msg='агент не сообщил результат за 2 ч', finished_at=? where device_id=? and status='running' and started_at<?",
-              (now(), i, now() - JOB_TIMEOUT))
+    c.execute("update sw_jobs set status='error', msg=?, finished_at=? where device_id=? and " + STALE_SQL, (STALE_MSG, now(), i, now()))
     if c.execute("select 1 from sw_jobs where device_id=? and status='running'", (i,)).fetchone(): return None
     j = c.execute("select * from sw_jobs where device_id=? and status='queued' order by id limit 1", (i,)).fetchone()
     if not j: return None
-    c.execute("update sw_jobs set status='running', started_at=? where id=?", (now(), j["id"]))
+    tmo = job_tmo()
+    c.execute("update sw_jobs set status='running', started_at=?, tmo=? where id=?", (now(), tmo, j["id"]))
     sp = json.loads(j["spec"] or "{}")
+    if sp.get("action") in ("install", "upgrade") and j["package_id"]:   # имя программы ещё не известно → запомнить, что стоит до установки
+        p = c.execute("select detect_name from sw_packages where id=?", (j["package_id"],)).fetchone()
+        r = c.execute("select software from devices where id=?", (i,)).fetchone()
+        if p and not (p["detect_name"] or "").strip() and r and (r["software"] or "").strip():
+            c.execute("update sw_jobs set sw_before=? where id=?", (json.dumps(_sw_names(r["software"]), ensure_ascii=False), j["id"]))
     url = f"{API_URL}/api/rds/pkgfile/{j['id']}/{j['secret']}" if sp.get("file") else (sp.get("src") if re.match(r"^https?://", sp.get("src") or "") else "")
-    out = {"id": str(j["id"]), "act": sp.get("action", ""), "kind": sp.get("kind", ""), "sha": sp.get("sha", ""), "fname": sp.get("fname", "")}
+    out = {"id": str(j["id"]), "act": sp.get("action", ""), "kind": sp.get("kind", ""), "sha": sp.get("sha", ""), "fname": sp.get("fname", ""), "tmo": str(tmo)}
     for k in ("src", "args", "ukind", "uargs", "name", "cfg", "post"): out[k + "_b64"] = _b64(sp.get(k))
     out["url_b64"] = _b64(url)
     return out
@@ -2770,12 +3025,23 @@ async def rds_jobresult(req: Request):
     except ValueError: raise HTTPException(400)
     ok = bool(j.get("ok")); msg = clip(j.get("msg"), 600)
     code = str(j.get("code") or "").strip()
-    if re.fullmatch(r"-?\d+", code) and code != "-1":   # код выхода установщика → по-русски
+    if code == "canceled":   # отменили в панели — агент остановил установщик
+        with db() as c:
+            c.execute("update sw_jobs set msg='отменено в панели, установщик на ПК остановлен', finished_at=? where id=? and device_id=? and status='canceled'", (now(), jid, i))
+        return {"ok": True}
+    if code == "timeout":   # агент остановил установщик, который не завершился за отведённое время
+        mins = re.sub(r"\D", "", str(j.get("mins") or "")) or "30"
+        msg = (f"установщик не завершился за {mins} мин и остановлен — вероятно, ждёт ответа на экране. "
+               "Укажите в программе каталога ключи тихой установки (например /S, /quiet, /VERYSILENT)")
+    elif re.fullmatch(r"-?\d+", code) and code != "-1":   # код выхода установщика → по-русски
         c_ = int(code); txt = f"код {c_}" + (": нужна перезагрузка" if c_ in (3010, 1641) else "")
+        if msg == "reinstall": msg = "та же версия уже стояла — удалена и поставлена заново с новыми параметрами"
+        if msg.startswith("reinstall: "): msg = "не удалось удалить прежнюю установку перед переустановкой (" + msg[11:] + ")"
         msg = txt + (" · " + msg if msg else "")
     with db() as c:
         c.execute("update sw_jobs set status=?, msg=?, finished_at=? where id=? and device_id=? and status='running'",
                   ("ok" if ok else "error", msg, now(), jid, i))
+        if not ok: c.execute("update sw_jobs set sw_before=null where id=?", (jid,))
     print(f"[sw] {i} задание {jid}: {'ok' if ok else 'ошибка'} {msg[:120]}", flush=True)
     return {"ok": True}
 
@@ -2855,36 +3121,74 @@ async def admin_jobs_create(req: Request):
             if not p: raise HTTPException(404, "Программы нет в каталоге")
             if p["kind"] in ("msi", "exe", "macpkg") and action != "uninstall" and not p["file"] and not re.match(r"^https?://", p["source"] or ""):
                 raise HTTPException(400, "Для этой программы не загружен установщик и не указана ссылка")
-            spec = _job_spec(p, action); plat = p["platform"]; pname = p["name"]; pkg_id = p["id"]
+            spec = _job_spec(p, action if action != "auto" else "install"); plat = p["platform"]; pname = p["name"]; pkg_id = p["id"]
         else:
             name = clip(j.get("name"), 200).strip()
             if action != "uninstall" or not name: raise HTTPException(400, "Удаление по имени: нужно имя программы")
+            p = None
             spec = {"kind": "byname", "action": "uninstall", "name": name, "uargs": clip(j.get("args"), 2000)}; plat = None; pname = name; pkg_id = None
-        n = 0; skipped = []
+        n = 0; skipped = []; cnt = {"install": 0, "upgrade": 0}
+        upg_ok = p is not None and p["kind"] in ("pkg", "winget", "msi", "exe", "macpkg")
         for d in devs:
             if plat and osmap.get(d) != plat: skipped.append(d); continue
             if spec["kind"] == "byname": spec = {**spec, "plat": osmap.get(d, "")}
+            act, sp = action, spec
+            if action == "auto":   # по списку установленного ПО этого ПК (данные агента)
+                act = "upgrade" if upg_ok and _installed_on(c, d, p) else "install"
+                sp = {**spec, "action": act}; cnt[act] += 1
             c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,'queued',?,?,?,?)",
-                      (d, pkg_id, pname, action, secrets_token(16), json.dumps(spec, ensure_ascii=False), me, now())); n += 1
+                      (d, pkg_id, pname, act, secrets_token(16), json.dumps(sp, ensure_ascii=False), me, now())); n += 1
     print(f"[sw] {me}: {action} «{pname}» на {n} ПК" + (f", пропущено (другая ОС): {skipped}" if skipped else ""), flush=True)
-    return {"ok": True, "queued": n, "skipped": skipped}
+    return {"ok": True, "queued": n, "skipped": skipped, **({"installs": cnt["install"], "upgrades": cnt["upgrade"]} if action == "auto" else {})}
 
 @app.get("/admin/api/jobs")
 def admin_jobs(req: Request, device: str = "", limit: int = 200):
     u = need_perm(req, "deploy"); mine = None if u["is_admin"] else {d["id"] for d in visible_devices(u)}
     with db() as c:
-        c.execute("update sw_jobs set status='error', msg='агент не сообщил результат за 2 ч', finished_at=? where status='running' and started_at<?", (now(), now() - JOB_TIMEOUT))
+        c.execute("update sw_jobs set status='error', msg=?, finished_at=? where " + STALE_SQL, (STALE_MSG, now(), now()))
         names = {r["id"]: r["hostname"] for r in c.execute("select id, hostname from devices")}
-        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at from sw_jobs"
+        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at, tmo from sw_jobs"
         rows = c.execute(q + (" where device_id=?" if device else "") + " order by id desc limit ?", ((device, min(limit, 1000)) if device else (min(limit, 1000),))).fetchall()
-    return {"jobs": [{**dict(r), "hostname": names.get(r["device_id"], "")} for r in rows if mine is None or r["device_id"] in mine]}
+    return {"now": now(), "jobs": [{**dict(r), "hostname": names.get(r["device_id"], "")} for r in rows if mine is None or r["device_id"] in mine]}
 
 @app.post("/admin/api/jobs/{jid}/cancel")
 def admin_job_cancel(jid: int, req: Request):
+    """В очереди — просто отменить; выполняется — отменить и попросить агента остановить установщик
+    (агент спрашивает /api/rds/jobstate раз в 30 с, пока установщик работает)."""
     admin_only(req); csrf(req)
-    with db() as c: n = c.execute("update sw_jobs set status='canceled', msg='отменено', finished_at=? where id=? and status='queued'", (now(), jid)).rowcount
-    if not n: raise HTTPException(409, "Задание уже выполняется или завершено")
-    return {"ok": True}
+    with db() as c:
+        n = c.execute("update sw_jobs set status='canceled', msg='отменено', finished_at=? where id=? and status='queued'", (now(), jid)).rowcount
+        run = 0 if n else c.execute("update sw_jobs set status='canceled', msg='отменено во время выполнения — агент остановит установщик (до 30 с)', finished_at=? where id=? and status='running'",
+                                    (now(), jid)).rowcount
+    if not n and not run: raise HTTPException(409, "Задание уже завершено")
+    admin_log(session_user(req)["username"], _ip(req), "задание ПО: отмена" + (" во время выполнения" if run else ""), str(jid))
+    return {"ok": True, "running": bool(run)}
+
+@app.post("/api/rds/jobstate")
+async def rds_jobstate(req: Request):
+    """Агент во время установки: не отменили ли задание в панели."""
+    j = await body_json(req); i = _client_auth(j)
+    try: jid = int(j.get("job") or 0)
+    except ValueError: raise HTTPException(400)
+    with db() as c: r = c.execute("select status from sw_jobs where id=? and device_id=?", (jid, i)).fetchone()
+    return {"cancel": bool(r and r["status"] == "canceled")}
+
+@app.post("/admin/api/jobs/clear")
+async def admin_jobs_clear(req: Request):
+    """Очистить историю заданий ПО: удаляются завершённые (выполнено / ошибка / отменено) для платформы
+    {platform} (пусто — все ОС); выполняющиеся и ожидающие остаются. Сама очистка пишется в журнал действий."""
+    admin_only(req); csrf(req); stepup(req, "задания ПО: очистка истории"); j = await body_json(req)
+    plat = str(j.get("platform") or "")
+    if plat and plat not in ("windows", "linux", "mac"): raise HTTPException(400, "Неверная платформа")
+    with db() as c:
+        os_ = {r["id"]: dev_platform(r["os"]) for r in c.execute("select id, os from devices")}
+        ids = [r["id"] for r in c.execute("select id, device_id from sw_jobs where status in ('ok', 'error', 'canceled')")
+               if not plat or os_.get(r["device_id"], plat) == plat]   # задания удалённых ПК видны в любой ОС
+        for k in range(0, len(ids), 500):
+            part = ids[k:k + 500]
+            c.execute("delete from sw_jobs where id in (" + ",".join(["?"] * len(part)) + ")", part)
+    admin_log(session_user(req)["username"], _ip(req), f"задания ПО: очищена история ({len(ids)})", plat or "все ОС")
+    return {"deleted": len(ids)}
 
 @app.post("/admin/api/devices/{i}/refresh")
 def device_refresh(i: str, req: Request):

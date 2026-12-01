@@ -59,7 +59,7 @@ FunctionEnd
   SetDetailsPrint both
   DetailPrint "${TEXT}"
   SetDetailsPrint listonly
-  nsExec::ExecToLog '"$PS" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\setup.ps1" -Stage ${NAME} -Dir "$PLUGINSDIR"'
+  nsExec::ExecToLog '"$PS" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\setup.ps1" -Stage ${NAME} -Dir "$PLUGINSDIR" -Exe "$EXEPATH"'
   Pop $0
   SetDetailsPrint both
   ${If} $0 != 0
@@ -107,11 +107,8 @@ Section
   ${If} $Line2 == "ok"
     MessageBox MB_ICONINFORMATION|MB_OK|MB_TOPMOST|MB_SETFOREGROUND "RustDesk установлен и подключён к серверу.$\r$\n$\r$\nВаш ID: $Line1$\r$\n$\r$\nСообщите этот номер специалисту."
   ${Else}
-    StrCpy $2 $Line2 "" 6
-    ${If} $2 != ""
-      StrCpy $2 "$\r$\nПароль: $2"
-    ${EndIf}
-    MessageBox MB_ICONEXCLAMATION|MB_OK|MB_TOPMOST|MB_SETFOREGROUND "RustDesk установлен, но сервер не ответил.$\r$\nПерешлите специалисту:$\r$\n$\r$\nID: $Line1$2"
+    ; пароль на экран не выводим — специалист знает мастер-пароль
+    MessageBox MB_ICONEXCLAMATION|MB_OK|MB_TOPMOST|MB_SETFOREGROUND "RustDesk установлен, но сервер не ответил.$\r$\nПерешлите специалисту:$\r$\n$\r$\nID: $Line1"
   ${EndIf}
   ${If} $Line3 != ""
   ${AndIf} ${FileExists} "$Line3"

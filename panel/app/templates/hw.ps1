@@ -37,9 +37,27 @@ function Post([string]$url, [string]$json) {
 }
 function Say([string]$m, [string]$c = 'Gray') { if (-not $Task) { Write-Host $m -ForegroundColor $c } }
 # ---- software jobs from the panel (install / upgrade / uninstall); every value arrives base64-encoded
+# installers run as SYSTEM: a window nobody can see would wait forever and block every later job,
+# so an installer is stopped (with its child processes) after $SwMins minutes
+# (or right away when the job is canceled in the panel: checked every 30 s while the installer runs)
+$SwMins = 30; $script:SwTimedOut = $false; $script:SwCanceled = $false; $script:SwJid = ''
+function Sw-CancelAsked {
+    if (-not $script:SwJid) { return $false }
+    $q = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $script:SwJid) + '}'
+    $x = Post ($API + '/api/rds/jobstate') $q; if (-not $x) { $x = Post ($BASE + '/api/rds/jobstate') $q }
+    return ($x -and $x -match '"cancel"\s*:\s*true')
+}
 function Sw-Run([string]$exe, [string]$argline) {
-    if ($argline) { $p = Start-Process -FilePath $exe -ArgumentList $argline -Wait -PassThru -WindowStyle Hidden }
-    else { $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden }
+    if ($argline) { $p = Start-Process -FilePath $exe -ArgumentList $argline -PassThru -WindowStyle Hidden }
+    else { $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden }
+    $null = $p.Handle   # keep the handle, otherwise ExitCode can come back empty
+    $until = (Get-Date).AddMinutes($script:SwMins)
+    while (-not $p.WaitForExit(30000)) {
+        if ((Get-Date) -ge $until) { $script:SwTimedOut = $true }
+        elseif (Sw-CancelAsked) { $script:SwCanceled = $true }
+        if ($script:SwTimedOut -or $script:SwCanceled) { & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null; return -1 }
+    }
+    $p.WaitForExit()
     return [int]$p.ExitCode
 }
 function Sw-Code([int]$code) {   # 0 ok, 3010/1641 ok + reboot needed
@@ -85,12 +103,34 @@ function Sw-UninstallByName([string]$name, [string]$extra) {
     if ($u -match 'msiexec') { $u = ($u -replace '/I', '/X'); return (Sw-Run 'cmd.exe' ('/c "' + $u + ' /qn /norestart ' + $extra + '"')) }
     return (Sw-Run 'cmd.exe' ('/c "' + $u + ' ' + $extra + '"'))
 }
+# MSI: ProductCode from the file; the same product already installed -> remove it first, so new parameters apply
+function Msi-Code([string]$path) {
+    $c = ''
+    try {
+        $wi = New-Object -ComObject WindowsInstaller.Installer
+        $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($path, 0))
+        $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Value FROM Property WHERE Property='ProductCode'"))
+        [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+        $rw = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
+        if ($rw) { $c = [string]$rw.GetType().InvokeMember('StringData', 'GetProperty', $null, $rw, @(1)) }
+        [void]$v.GetType().InvokeMember('Close', 'InvokeMethod', $null, $v, $null)
+        foreach ($o in @($rw, $v, $db, $wi)) { if ($o) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($o) } }
+    } catch { $c = '' }
+    if ($c -match '^\{[0-9A-Fa-f-]{36}\}$') { return $c }
+    return ''
+}
+function Msi-Installed([string]$pc) {
+    if (-not $pc) { return $false }
+    foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\')) { if (Test-Path ($k + $pc)) { return $true } }
+    return $false
+}
 function Sw-Job([string]$r) {
     function JF([string]$k) { if ($r -match ('"' + $k + '"\s*:\s*"([^"]*)"')) { return $matches[1] }; return '' }
     function D64([string]$k) { $v = JF ($k + '_b64'); if (-not $v) { return '' }; try { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) } catch { return '' } }
     $jid = JF 'id'; $act = JF 'act'; $kind = JF 'kind'; $sha = JF 'sha'; $fname = JF 'fname'
     $src = D64 'src'; $ia = D64 'args'; $uk = D64 'ukind'; $ua = D64 'uargs'; $nm = D64 'name'; $url = D64 'url'; $post = D64 'post'
-    $ok = $false; $msg = ''; $code = -1; $wgnote = ''
+    $ok = $false; $msg = ''; $code = -1; $wgnote = ''; $reinst = ''; $script:SwTimedOut = $false; $script:SwCanceled = $false; $script:SwJid = $jid
+    $tm = JF 'tmo'; if ($tm -match '^\d{1,3}$' -and [int]$tm -ge 5) { $script:SwMins = [int]$tm }   # the panel's setting
     try {
         $code = 0
         if ($kind -eq 'winget') {
@@ -111,15 +151,25 @@ function Sw-Job([string]$r) {
             if (-not $fname) { $fname = [IO.Path]::GetFileName(([uri]$url).AbsolutePath) }
             $f = Sw-Fetch $url $jid $fname $sha
             try {
-                if ($kind -eq 'msi') { $code = Sw-Run 'msiexec.exe' ('/i "' + $f + '" /qn /norestart ' + $ia) } else { $code = Sw-Run $f $ia }
+                if ($kind -eq 'msi') {
+                    $mpc = Msi-Code $f
+                    if (Msi-Installed $mpc) {
+                        $xc = Sw-Run 'msiexec.exe' ('/x ' + $mpc + ' /qn /norestart')
+                        if ($xc -ne 0 -and $xc -ne 1605 -and $xc -ne 3010 -and -not ($script:SwTimedOut -or $script:SwCanceled)) { throw ('reinstall: msiexec /x ' + $mpc + ' failed, code ' + $xc) }
+                        $reinst = 'reinstall'
+                    }
+                    if ($script:SwTimedOut -or $script:SwCanceled) { $code = -1 } else { $code = Sw-Run 'msiexec.exe' ('/i "' + $f + '" /qn /norestart ' + $ia) }
+                } else { $code = Sw-Run $f $ia }
             } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }
         } else { throw ('unsupported job type: ' + $kind) }
-        $rc = Sw-Code $code; $ok = $rc[0]; $msg = $rc[1]; if ($wgnote) { $msg = $wgnote }
+        $rc = Sw-Code $code; $ok = $rc[0]; $msg = $rc[1]; if ($wgnote) { $msg = $wgnote }; if ($reinst) { $msg = $reinst }
+        if ($script:SwCanceled) { $ok = $false; $code = 'canceled'; $msg = 'canceled in the panel' }
+        if ($script:SwTimedOut) { $ok = $false; $code = 'timeout'; $msg = 'installer did not finish in ' + $script:SwMins + ' min' }
         # settings after a successful install / upgrade: the package's post-install PowerShell script
         if ($ok -and $act -ne 'uninstall' -and $post) { $pc = Sw-Script $post ($jid + 'p'); if ($pc -ne 0) { $ok = $false; $code = $pc; $msg = 'post-install script failed' } }
     } catch { $ok = $false; $msg = [string]$_.Exception.Message }
     $okj = 'false'; if ($ok) { $okj = 'true' }
-    $res = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $jid) + ',"ok":' + $okj + ',"code":' + (JStr ([string]$code)) + ',"msg":' + (JStr $msg) + '}'
+    $res = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $jid) + ',"ok":' + $okj + ',"code":' + (JStr ([string]$code)) + ',"msg":' + (JStr $msg) + ',"mins":' + (JStr ([string]$script:SwMins)) + '}'
     $x = Post ($API + '/api/rds/jobresult') $res; if (-not $x) { [void](Post ($BASE + '/api/rds/jobresult') $res) }
 }
 

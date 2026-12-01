@@ -144,7 +144,7 @@
     box-shadow: 0 16px 34px -10px rgba(37,99,235,0.55);
     margin-bottom: 22px;
   }
-  .mark svg { width: 28px; height: 28px; fill: #fff; }
+  .mark svg { width: 32px; height: 32px; fill: #fff; }
 
   h1 {
     font-size: clamp(34px, 7.5vw, 46px);
@@ -269,6 +269,16 @@
   }
   .toggle-btn .arrow.open { transform: rotate(180deg); }
   .dot-sep { color: var(--hairline); font-size: 11px; }
+  /* три раскрывашки — аккуратные «таблетки» вместо текста с точками-разделителями;
+     стрелка — нарисованный шеврон (символ ▾ на тёмном фоне выглядел как ещё одна точка) */
+  .toggles { gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .toggles .dot-sep { display: none; }
+  .toggle-btn { padding: 7px 13px 7px 14px; gap: 8px; border: 0; border-radius: 999px; background: var(--surface); color: var(--text-dim); }
+  .toggle-btn:hover { color: var(--text); background: var(--surface-hover); }
+  .toggle-btn:has(.arrow.open) { color: var(--text); background: var(--accent-soft); }
+  .toggle-btn .arrow { font-size: 0; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+    transform: translateY(-2px) rotate(45deg); }
+  .toggle-btn .arrow.open { transform: translateY(1px) rotate(225deg); }
 
   .dropdown-content {
     width: 100%;
@@ -301,6 +311,8 @@
   .other-links .os-icon { width: 20px; height: 20px; flex-shrink: 0; }
   .other-links .os-icon svg { width: 100%; height: 100%; fill: currentColor; }
 
+  .cmd-note { margin: 12px 2px 6px; font-size: 13px; color: var(--muted, #8a8f98); text-align: left; }
+  .cmd-note:first-child { margin-top: 0; }
   .cmd-block {
     text-align: left;
     background: var(--surface);
@@ -356,7 +368,31 @@
   .foot { margin-top: 44px; font-size: 11.5px; color: var(--text-faint); }
   .foot a { color: var(--text-dim); text-decoration: none; border-bottom: 1px solid var(--hairline); }
   .foot a:hover { color: var(--accent-2); border-color: var(--accent-2); }
-  .consent { margin-top: 14px; font-size: 12px; color: var(--text-faint); max-width: 34ch; line-height: 1.55; }
+  /* код приглашения: поле и кнопка — одна капсула */
+  .invite { display: flex; align-items: center; gap: 4px; width: 100%; max-width: 300px; margin: 16px auto 0; padding: 4px;
+    border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface); transition: border-color .2s; }
+  .invite:focus-within { border-color: var(--accent-2); }
+  .invite input { flex: 1; min-width: 0; padding: 8px 10px; border: 0; background: none; color: var(--text);
+    font: inherit; font-size: 15px; letter-spacing: .14em; text-align: center; font-variant-numeric: tabular-nums; }
+  .invite input::placeholder { color: var(--text-faint); letter-spacing: normal; font-size: 14px; }
+  .invite input:focus { outline: none; }
+  .invite button { flex: none; padding: 8px 14px; border-radius: 10px; border: 0; background: var(--accent-soft); color: var(--text);
+    font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .invite button:hover { background: var(--surface-hover); }
+  .inv-msg { margin-top: 8px; min-height: 0; }
+  .invite[hidden], .grp-pill[hidden], .inv-msg[hidden] { display: none; }   /* display:flex иначе перебивает hidden */
+  /* выбранная группа — плашка вместо поля */
+  .grp-pill { display: inline-flex; align-items: center; gap: 10px; margin: 16px auto 0; padding: 8px 8px 8px 14px; border-radius: 999px;
+    border: 1px solid var(--hairline); background: var(--accent-soft); color: var(--text); font-size: 13.5px; line-height: 1.3; max-width: 100%; }
+  .grp-pill .gp-t { text-align: left; }
+  .grp-pill .gp-t small { display: block; color: var(--text-dim); font-size: 12px; }
+  .grp-pill .gp-x { flex: none; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface);
+    color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
+  .grp-pill .gp-x:hover { color: var(--text); background: var(--surface-hover); }
+  .srv-table code.cfg { word-break: break-all; font-size: 12px; line-height: 1.45; }
+  .invite button:disabled { opacity: .6; cursor: default; }
+  .inv-msg.bad { color: #e5484d; }
+  .consent { margin: 16px auto 0; font-size: 12px; color: var(--text-faint); max-width: 62ch; line-height: 1.55; text-wrap: balance; }
   .consent a { color: var(--text-dim); }
 
   .btn:focus-visible, .toggle-btn:focus-visible, .other-links a:focus-visible, .copy-btn:focus-visible {
@@ -387,7 +423,8 @@
   </div>
 
   <div class="mark reveal">
-    <svg viewBox="0 0 24 24"><path d="M12 2 3 6v6c0 5.2 3.8 9.9 9 11 5.2-1.1 9-5.8 9-11V6l-9-4zm0 2.2 7 3.1v4.7c0 4.2-2.9 7.9-7 8.9-4.1-1-7-4.7-7-8.9V7.3l7-3.1zm-1 5.3v6h2v-6h-2zm0 7.5v2h2v-2h-2z"/></svg>
+    <!-- логотип RustDesk (тот же, что static/favicon.svg), белым на синей плитке -->
+    <svg viewBox="66.993 897.484 26 26" aria-label="RustDesk" role="img"><path d="m89.318 903.552-2.135 2.122c-.376.337-.558.879-.347 1.337 1.422 2.976.882 6.524-1.452 8.856-2.335 2.331-5.887 2.87-8.866 1.449-.439-.197-.954-.03-1.292.312l-2.17 2.167a1.154 1.154 0 0 0 .208 1.81 13.005 13.005 0 0 0 15.91-1.912 12.97 12.97 0 0 0 1.956-15.887 1.154 1.154 0 0 0-1.812-.254zm-18.467-2.305a12.969 12.969 0 0 0-2.02 15.885 1.154 1.154 0 0 0 1.812.254l2.124-2.11c.385-.336.572-.884.359-1.348-1.423-2.976-.884-6.524 1.451-8.856 2.334-2.332 5.887-2.871 8.866-1.45.434.194.942.033 1.281-.3l2.182-2.18a1.152 1.152 0 0 0-.208-1.81 13.009 13.009 0 0 0-15.893 1.973z"/></svg>
   </div>
 
   <h1 class="reveal">Подключитесь<br>за минуту</h1>
@@ -398,6 +435,12 @@
     <span id="btnText">Скачать RustDesk</span>
   </a>
   <div class="hint reveal" id="hintText">Определяем вашу систему…</div>
+  <div class="grp-pill" id="grpNote" hidden><span class="gp-t" id="grpText"></span><button type="button" class="gp-x" id="grpClear" title="Убрать группу или ввести другой код">Сменить</button></div>
+  <form class="invite reveal" id="invForm" autocomplete="off">
+    <input id="invCode" maxlength="20" inputmode="numeric" placeholder="Код приглашения" aria-label="Код приглашения" spellcheck="false" autocapitalize="off" autocorrect="off">
+    <button type="submit">Применить</button>
+  </form>
+  <div class="hint inv-msg" id="invMsg" hidden></div>
   <div class="consent reveal">Скачивая, вы соглашаетесь с <a href="/privacy">политикой конфиденциальности</a>: специалист получит постоянный доступ к компьютеру.</div>
 
   <div class="toggles reveal">
@@ -495,13 +538,11 @@
     <div>
       <div class="cmd-block">
         <table class="srv-table">
-          <tr><td>ID-сервер</td><td><code>{{RDS}}</code></td><td><button class="copy-btn" data-copy="{{RDS}}"><span class="copy-icon">⧉</span></button></td></tr>
-          <tr><td>Ретранслятор</td><td><code>{{RDS}}</code></td><td><button class="copy-btn" data-copy="{{RDS}}"><span class="copy-icon">⧉</span></button></td></tr>
-          <tr><td>API-сервер</td><td><code>{{API}}</code></td><td><button class="copy-btn" data-copy="{{API}}"><span class="copy-icon">⧉</span></button></td></tr>
-          <tr><td>Ключ</td><td><code>{{KEY}}</code></td><td><button class="copy-btn" data-copy="{{KEY}}"><span class="copy-icon">⧉</span></button></td></tr>
+          <!-- строка «Экспорт конфигурации сервера» RustDesk (ID-сервер, ретранслятор, API, ключ) — собирает панель, config_string() -->
+          <tr><td>Конфигурация</td><td><code class="cfg" id="srvCfg">{{CFG}}</code></td><td><button class="copy-btn" data-copy="{{CFG}}"><span class="copy-icon">⧉</span></button></td></tr>
         </table>
       </div>
-      <div class="srv-note">Если RustDesk уже установлен: ⋮ рядом с ID → «Сеть» → «ID/Ретранслятор сервер». Порты указывать не нужно.</div>
+      <div class="srv-note">Если RustDesk уже установлен: скопируйте строку, затем в RustDesk ⋮ рядом с ID → «Сеть» → «ID/Ретранслятор сервер» → «Импорт» — сервер, ретранслятор, API и ключ подставятся сами.</div>
     </div>
   </div>
 
@@ -515,6 +556,11 @@
   // like https://example.com/rd), otherwise falls back to http://IP:PORT.
   const PUBLIC_BASE = '{{BASE}}';
   function q() { return ''; }   // мастер-пароль всегда; вариант без него — на странице /privacy
+  // Ссылка rd01…/#office — установщики с этой страницы сразу кладут компьютер в группу «office»
+  // (группа должна уже быть в панели; регистр не важен). В адрес — строчными: так команду можно набрать через KVM.
+  function pageGroup() { let g = ''; try { g = decodeURIComponent(location.hash.slice(1)); } catch (e) { g = location.hash.slice(1); } return g.replace(/[\x00-\x1f<>]/g, '').trim().slice(0, 60); }
+  let GROUP = pageGroup();
+  function gp() { return GROUP ? '/' + encodeURIComponent(GROUP.toLowerCase()) : ''; }
 
   const ua = navigator.userAgent.toLowerCase();
   const plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
@@ -559,31 +605,40 @@
 
   const configs = {
     windows: {
-      href: function() { return PUBLIC_BASE + '/download/windows' + q(); },
+      href: function() { return PUBLIC_BASE + '/download/windows' + gp() + q(); },
       text: 'Скачать для Windows',
       hint: 'Запустите файл и разрешите изменения. Через 1–3 минуты появится окно с вашим <b>ID</b>.',
       cmd: function() {
-        return cmdBlock('PS&gt;', `powershell -Command "(New-Object System.Net.WebClient).DownloadFile('${PUBLIC_BASE}/download/windows${q()}', '$env:TEMP\\RustDesk-Setup.exe'); Start-Process -FilePath '$env:TEMP\\RustDesk-Setup.exe' -Verb RunAs"`);
+        // Строка 1 — без единого символа с Shift (только строчные, цифры, \\ ; - . /): вставка через KVM / консоль ВМ
+        // нажатиями теряет Shift (заглавные, ( ) $ : "). curl.exe есть в Windows 10 1803+ и Server 2019+; адрес без «https://»
+        // (двоеточие — Shift), схему задаёт --proto-default. Папка C:\\Users\\Public\\Downloads есть везде и доступна всем.
+        // Раскладка на ПК при вставке через KVM — английская (иначе буквы придут кириллицей).
+        // Строка 2 — для старых Windows без curl.exe (7, 8.1, Server 2012/2016): обычная вставка.
+        const host = PUBLIC_BASE.replace(/^https?:\/\//, ''), kvmOk = !/:/.test(host) && /^[a-z0-9._\/-]*$/.test(gp());
+        const l1 = `cd \\users\\public\\downloads; curl.exe --proto-default https --location --fail --output rustdesk-setup.exe ${host}/download/windows${gp()}${q()}; .\\rustdesk-setup.exe`;
+        const l2 = `[net.servicepointmanager]::securityprotocol='tls12'; (new-object net.webclient).downloadfile('${PUBLIC_BASE}/download/windows${gp()}${q()}', "$env:temp\\rustdesk-setup.exe"); start-process "$env:temp\\rustdesk-setup.exe" -verb runas`;
+        return `<p class="cmd-note">PowerShell — Windows 10/11, Server 2019 и новее${kvmOk ? '; можно набирать через KVM (английская раскладка)' : ''}:</p>` + cmdBlock('PS&gt;', l1)
+             + `<p class="cmd-note">Windows 7 / 8.1 / Server 2012–2016:</p>` + cmdBlock('PS&gt;', l2);
       },
       enabled: true,
       icon: osIcons.windows
     },
     linux: {
-      href: function() { return PUBLIC_BASE + '/download/deb' + q(); },
+      href: function() { return PUBLIC_BASE + '/download/deb' + gp() + q(); },
       text: 'Скачать для Linux (.deb)',
       hint: 'Пакет .deb — для Debian, Ubuntu, Astra (x86_64): <code>sudo apt install ./rustdesk-neth*.deb</code>, в конце будет показан ваш <b>ID</b>. <b>Любой другой Linux</b> (CentOS, РЕД ОС, ALT, openSUSE, Arch, процессоры ARM) — откройте «Консоль» и выполните одну команду: она сама определит систему.',
       cmd: function() {
-        return cmdBlock('$', `curl -fsSL ${PUBLIC_BASE}/linux.sh${q()} | sudo sh`);
+        return cmdBlock('$', `curl -fsSL ${PUBLIC_BASE}/linux.sh${gp()}${q()} | sudo sh`);
       },
       enabled: true,
       icon: osIcons.linux
     },
     macos: {
-      href: function() { return PUBLIC_BASE + '/download/mac' + q(); },
+      href: function() { return PUBLIC_BASE + '/download/mac' + gp() + q(); },
       text: 'Скачать для macOS',
       hint: 'Откройте <b>RustDesk-Setup.pkg</b> и следуйте установщику — в конце появится ваш <b>ID</b>. Затем включите RustDesk в трёх разделах настроек — установщик сам их откроет. Если macOS не даёт открыть: Системные настройки → Конфиденциальность и безопасность → «Всё равно открыть».',
       cmd: function() {
-        return cmdBlock('$', `curl -fsSL ${PUBLIC_BASE}/mac.sh${q()} | sudo bash`);
+        return cmdBlock('$', `curl -fsSL ${PUBLIC_BASE}/mac.sh${gp()}${q()} | sudo bash`);
       },
       enabled: true,
       icon: osIcons.macos
@@ -591,7 +646,7 @@
     ios: {
       href: function() { return 'https://apps.apple.com/app/id1581225015'; },
       text: 'RustDesk для iPhone и iPad',
-      hint: 'Установите <b>RustDesk Remote Desktop</b> из App Store. С iPhone и iPad можно подключаться к компьютерам, но управлять самим телефоном нельзя. В приложении: Настройки → «ID/Ретранслятор сервер» — впишите ID-сервер и ключ из раздела «Настройки сервера» ниже. Чтобы установить RustDesk на компьютер, выберите систему в списке «Другая система».',
+      hint: 'Установите <b>RustDesk Remote Desktop</b> из App Store. С iPhone и iPad можно подключаться к компьютерам, но управлять самим телефоном нельзя. В приложении: Настройки → «ID/Ретранслятор сервер» — вставьте (импортируйте) строку конфигурации из раздела «Настройки сервера» ниже. Чтобы установить RustDesk на компьютер, выберите систему в списке «Другая система».',
       cmd: function() { return `<div class="cmd-block center">На телефоне команды не нужны — настройте сервер в приложении</div>`; },
       enabled: true,
       icon: ''
@@ -599,7 +654,7 @@
     android: {
       href: function() { return 'https://github.com/rustdesk/rustdesk/releases/latest'; },
       text: 'RustDesk для Android',
-      hint: 'Скачайте <b>rustdesk-…-universal.apk</b> со страницы последнего выпуска (или установите RustDesk из Google Play / F-Droid). В приложении: ⋮ → «ID/Ретранслятор сервер» — впишите ID-сервер и ключ из раздела «Настройки сервера» ниже. Чтобы установить RustDesk на компьютер, выберите систему в списке «Другая система».',
+      hint: 'Скачайте <b>rustdesk-…-universal.apk</b> со страницы последнего выпуска (или установите RustDesk из Google Play / F-Droid). В приложении: ⋮ → «ID/Ретранслятор сервер» — вставьте (импортируйте) строку конфигурации из раздела «Настройки сервера» ниже. Чтобы установить RustDesk на компьютер, выберите систему в списке «Другая система».',
       cmd: function() { return `<div class="cmd-block center">На телефоне команды не нужны — настройте сервер в приложении</div>`; },
       enabled: true,
       icon: ''
@@ -641,7 +696,64 @@
 
     currentOS = os;
     updateOtherLinks();
+    drawGroup();
   }
+  // группа: плашка «Группа «…»» (+ строка о скачивании после кода) вместо поля кода; «Сменить» — снова поле
+  let GROUP_SUB = '';
+  function drawGroup() {
+    const gn = document.getElementById('grpNote'), f = document.getElementById('invForm'), msg = document.getElementById('invMsg');
+    gn.hidden = !GROUP; f.hidden = !!GROUP;
+    const t = document.getElementById('grpText'); t.textContent = '';
+    if (GROUP) {
+      t.append('Компьютер попадёт в группу «', Object.assign(document.createElement('b'), { textContent: GROUP }), '»');
+      if (GROUP_SUB) t.append(Object.assign(document.createElement('small'), { textContent: GROUP_SUB }));
+      if (msg && !msg.classList.contains('bad')) msg.hidden = true;
+    }
+  }
+  document.getElementById('grpClear').addEventListener('click', () => {
+    GROUP = ''; GROUP_SUB = ''; history.replaceState(null, '', location.pathname + location.search); updateUI(currentOS);
+    document.getElementById('invCode').focus();
+  });
+  // после 3 неверных кодов сервер включает паузу (429 + Retry-After) — кнопка ждёт с обратным отсчётом
+  let invTimer = null;
+  function invCooldown(sec, text) {
+    const b = document.querySelector('#invForm button'), msg = document.getElementById('invMsg');
+    clearInterval(invTimer); let left = Math.max(1, Math.round(sec || 60));
+    const tick = () => {
+      if (left <= 0) { clearInterval(invTimer); b.disabled = false; b.textContent = 'Применить'; msg.hidden = true; return; }
+      b.disabled = true; b.textContent = left + ' с'; msg.hidden = false; msg.classList.add('bad');
+      msg.textContent = `Слишком много неверных кодов. Попробуйте снова через ${left} с.`; left--;
+    };
+    tick(); invTimer = setInterval(tick, 1000);
+  }
+  // код приглашения → ссылка группы rd01/#группа (дальше всё как по ссылке)
+  document.getElementById('invForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = document.getElementById('invCode').value.trim(), msg = document.getElementById('invMsg');
+    if (!code) return;
+    msg.hidden = false; msg.classList.remove('bad'); msg.textContent = 'Проверяю…';
+    try {
+      const r = await fetch('/api/invite/' + encodeURIComponent(code), { cache: 'no-store' });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 429) { invCooldown(+(r.headers.get('Retry-After') || 60), d.detail); return; }
+      if (!r.ok) { msg.classList.add('bad'); msg.textContent = d.detail || ('Ошибка ' + r.status); return; }
+      GROUP = d.group; location.hash = encodeURIComponent(d.group); updateUI(currentOS);
+      document.getElementById('invCode').value = '';
+      // сразу скачиваем установщик для этой системы (на телефонах — только ссылка на магазин, без перехода)
+      const cfg = configs[currentOS];
+      if (['windows', 'linux', 'macos'].includes(currentOS) && cfg && cfg.enabled) {
+        const u = new URL(cfg.href(), location.href), a = document.createElement('a'); a.href = u.pathname + u.search; a.download = '';   // свой адрес — иначе браузер уйдёт со страницы a.style.display = 'none';
+        document.body.appendChild(a); a.click(); a.remove();
+        GROUP_SUB = 'Приглашение принято — установщик скачивается, запустите его';
+      } else {
+        GROUP_SUB = 'Приглашение принято — скачайте установщик кнопкой выше';
+      }
+      msg.hidden = true; drawGroup();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) { msg.classList.add('bad'); msg.textContent = 'Нет связи с сервером — попробуйте ещё раз'; }
+  });
+  // сменили #группу в адресной строке — пересобрать ссылки и команды (пустой # от кнопок группу не сбрасывает)
+  window.addEventListener('hashchange', () => { const g = pageGroup(); if (g && g !== GROUP) { GROUP = g; GROUP_SUB = ""; updateUI(currentOS); } });
 
   function updateOtherLinks() {
     osLinks.forEach(link => {
