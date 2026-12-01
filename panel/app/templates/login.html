@@ -2,25 +2,61 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="alternate icon" href="/favicon.ico"><title>RDS — вход</title>
 <style>
-:root{--bg:#f4f6f9;--card:#fff;--fg:#1b2330;--mut:#5d6878;--line:#dde3ea;--acc:#1f6feb;--err:#cf222e}
-@media (prefers-color-scheme:dark){:root{--bg:#0f141a;--card:#171e27;--fg:#e6edf3;--mut:#9aa7b4;--line:#2a3441;--acc:#4c8dff;--err:#ff7b72}}
+:root{--bg:#f4f6f9;--card:#fff;--fg:#1b2330;--mut:#5d6878;--line:#dde3ea;--acc:#1f6feb;--err:#cf222e;--soft:rgba(31,111,235,.08)}
+@media (prefers-color-scheme:dark){:root{--bg:#0f141a;--card:#171e27;--fg:#e6edf3;--mut:#9aa7b4;--line:#2a3441;--acc:#4c8dff;--err:#ff7b72;--soft:rgba(76,141,255,.12)}}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:16px}
-form{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px;width:100%;max-width:340px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px;width:100%;max-width:340px}
 h1{font-size:20px;margin:0 0 18px}label{display:block;font-size:14px;color:var(--mut);margin:12px 0 4px}
 input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--fg);font-size:16px}
+.pin{letter-spacing:.4em;text-align:center;font-size:22px;font-variant-numeric:tabular-nums}
 button{width:100%;margin-top:20px;padding:11px;border:0;border-radius:10px;background:var(--acc);color:#fff;font-weight:600;font-size:16px;cursor:pointer}
-#e{color:var(--err);font-size:14px;min-height:20px;margin-top:10px}
+button.alt{background:var(--soft);color:var(--fg);border:1px solid var(--line);margin-top:12px}
+button.link{background:none;color:var(--mut);font-weight:500;font-size:14px;margin-top:10px;padding:6px;text-decoration:underline}
+.or{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:13px;margin:18px 0 0}.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--line)}
+.who{display:flex;align-items:center;gap:12px;margin:0 0 6px}.av{width:44px;height:44px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-weight:700;font-size:18px;color:var(--acc);flex:none}
+.who b{display:block;font-size:17px}.who span{color:var(--mut);font-size:13px}
+.e{color:var(--err);font-size:14px;min-height:20px;margin-top:10px}
+[hidden]{display:none!important}
 </style></head><body>
+<div class="card">
 <form id="f"><h1>RDS · админка</h1>
 <label for="u">Логин</label><input id="u" autocomplete="username" required>
 <label for="p">Пароль</label><input id="p" type="password" autocomplete="current-password" required>
 <div id="ow" hidden><label for="o">Код из приложения (2FA)</label><input id="o" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
-<button>Войти</button><div id="e"></div><div id="tm" style="font-size:12px;color:var(--mut);margin-top:6px"></div></form>
+<button>Войти</button><div class="e" id="e"></div>
+<div id="kb" hidden><div class="or">или</div><button type="button" class="alt" id="kbtn">Войти через домен</button></div>
+<div id="tm" style="font-size:12px;color:var(--mut);margin-top:6px"></div></form>
+<!-- ПИН: после билета домена (задать при первом входе / ввести) или для запомненного браузера -->
+<form id="pf" hidden autocomplete="off">
+<div class="who"><div class="av" id="pav">?</div><div><b id="pname">—</b><span id="plogin"></span></div></div>
+<p id="pmsg" style="color:var(--mut);font-size:14px;margin:10px 0 0"></p>
+<label for="pin">ПИН</label><input id="pin" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required>
+<div id="p2w" hidden><label for="pin2">ПИН ещё раз</label><input id="pin2" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"></div>
+<button id="pbtn">Войти</button><div class="e" id="pe"></div>
+<button type="button" class="link" id="swu">Сменить пользователя</button></form>
+</div>
 <script>
-document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();const e=document.getElementById('e');e.textContent='';
+const $=s=>document.querySelector(s);let TICKET='',SETUP=false;
+$('#f').onsubmit=async ev=>{ev.preventDefault();const e=$('#e');e.textContent='';
  const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:u.value,password:p.value,otp:o.value})});
  if(r.ok)location.reload();else{let d={};try{d=await r.json()}catch(_){};if(d.need_otp){ow.hidden=false;o.required=true;o.focus()}e.textContent=d.detail||('Ошибка '+r.status)}};
-(async()=>{try{const t0=Date.now(),r=await fetch('/api/time',{cache:'no-store'}),d=await r.json(),t1=Date.now(),diff=Math.round((d.t*1000-(t0+t1)/2)/1000),el=document.getElementById('tm');
+function showPin(name,login,mode){$('#f').hidden=true;$('#pf').hidden=false;$('#pname').textContent=name;$('#plogin').textContent=login;
+ $('#pav').textContent=(name||login||'?').trim().charAt(0).toUpperCase();SETUP=mode=='setup';$('#p2w').hidden=!SETUP;$('#pin2').required=SETUP;
+ $('#pmsg').textContent=SETUP?'Первый вход через домен — придумайте ПИН из 4–8 цифр. Дальше он будет нужен при каждом входе.':'Введите ПИН.';
+ $('#pbtn').textContent=SETUP?'Задать ПИН и войти':'Войти';$('#pin').value='';$('#pin2').value='';$('#pe').textContent='';$('#pin').focus()}
+function showPass(){$('#pf').hidden=true;$('#f').hidden=false;TICKET='';$('#u').focus()}
+$('#kbtn').onclick=async()=>{const e=$('#e');e.textContent='Проверяю билет домена…';
+ try{const r=await fetch('/login/kerberos',{cache:'no-store',credentials:'same-origin'});const d=await r.json().catch(()=>({}));
+  if(!r.ok){e.textContent=d.detail||('Ошибка '+r.status);return}e.textContent='';TICKET=d.ticket;showPin(d.name,d.user,d.setup?'setup':'enter')}
+ catch(_){e.textContent='Нет связи с панелью'}};
+$('#pf').onsubmit=async ev=>{ev.preventDefault();const pe=$('#pe');pe.textContent='';const b={pin:$('#pin').value};if(TICKET)b.ticket=TICKET;if(SETUP)b.pin2=$('#pin2').value;
+ const r=await fetch('/login/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+ if(r.ok){location.reload();return}const d=await r.json().catch(()=>({}));pe.textContent=d.detail||('Ошибка '+r.status);$('#pin').value='';if(SETUP)$('#pin2').value='';$('#pin').focus();
+ if(r.status==401&&!TICKET)setTimeout(showPass,1500)};
+$('#swu').onclick=async()=>{await fetch('/login/device/forget',{method:'POST'}).catch(()=>{});showPass()};
+(async()=>{try{const d=await (await fetch('/login/kerberos/status',{cache:'no-store'})).json();$('#kb').hidden=!d.on;
+ if(d.device)showPin(d.device.name,d.device.user,'enter')}catch(_){}})();
+(async()=>{try{const t0=Date.now(),r=await fetch('/api/time',{cache:'no-store'}),d=await r.json(),t1=Date.now(),diff=Math.round((d.t*1000-(t0+t1)/2)/1000),el=$('#tm');
  el.textContent='Время сервера: '+new Date(d.t*1000).toLocaleTimeString('ru-RU');
  if(Math.abs(diff)>=20){el.style.color='var(--err)';el.textContent+=' — расходится с этим устройством на '+Math.abs(diff)+' с'+(Math.abs(diff)>=60?'. Коды 2FA могут не подойти: настройте время на сервере (NTP)':'')}}catch(_){}})();
 </script></body></html>

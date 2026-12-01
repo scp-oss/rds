@@ -274,6 +274,17 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 <label class="ck" title="Доменный пользователь с верным паролем, не попавший ни в одну сопоставленную группу, ждёт решения администратора (ниже), а не получает отказ"><input type="checkbox" id="adAppr"> Вход по одобрению администратора</label>
 <button class="p" id="adSave">Сохранить</button>
 </form>
+<section class="krbbox" id="krbBox"><h3 style="margin:18px 0 6px">Вход через домен (Kerberos)</h3>
+<p class="hint" style="margin:0 0 8px">Пользователь доменного ПК входит без пароля: браузер отдаёт билет домена. При первом входе панель просит придумать ПИН (4–8 цифр), дальше — только ПИН; браузер запоминается, в окне ПИН есть «Сменить пользователя». 5 неверных ПИН — ПИН блокируется до сброса администратором (Пользователи → «сброс ПИН»).</p>
+<div id="krbSt" class="mut" style="margin-bottom:8px">—</div>
+<div class="acts" style="flex-wrap:wrap;gap:8px;align-items:center"><label class="btn p" style="cursor:pointer">Загрузить keytab<input type="file" id="krbFile" hidden></label>
+<label class="ck"><input type="checkbox" id="krbOn"> Вход через домен включён</label><button class="d" id="krbDel" type="button">Удалить keytab</button></div>
+<details style="margin-top:10px"><summary>Как подготовить домен и браузеры</summary><ol class="mut" style="font-size:13px;line-height:1.6">
+<li>Служебная учётка в AD (обычный пользователь, пароль не истекает) и SPN адреса панели: <code>setspn -S HTTP/<span class="krbH">адрес</span> ДОМЕН\svc-rds-http</code></li>
+<li>Файл ключей на контроллере: <code>ktpass /princ HTTP/<span class="krbH">адрес</span>@<span class="krbR">ДОМЕН</span> /mapuser ДОМЕН\svc-rds-http /pass * /crypto AES256-SHA1 /ptype KRB5_NT_PRINCIPAL /out rds.keytab</code> — загрузите его сюда.</li>
+<li>Firefox (Astra, Linux): <code>/usr/lib/firefox-esr/distribution/policies.json</code> → <code>{"policies":{"Authentication":{"SPNEGO":["<span class="krbH">адрес</span>"]}}}</code>.</li>
+<li>Chrome/Chromium: политика <code>AuthServerAllowlist</code> = адрес панели. Windows (Edge/Chrome): адрес панели — в зону «Местная интрасеть».</li>
+<li>Доменный пользователь должен иметь доступ к панели (группы RDS или одобрение) — как при входе паролем AD.</li></ol></details></section>
 <div class="uf" style="margin-top:12px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
 <label>Проверить пользователя<input type="text" id="adTL" placeholder="логин (можно пусто)" autocomplete="off"></label>
 <label>Пароль (необязательно)<input type="password" id="adTP" autocomplete="new-password"></label>
@@ -539,13 +550,15 @@ $('#tkb').addEventListener('click',async e=>{const b=e.target.closest('button[da
 $('#dlMe').addEventListener('click',()=>toast('Собираю установщик… Он подключит RustDesk к вашему аккаунту — не передавайте его другим'));
 async function users(){const d=await api('/admin/api/users');USERS=d.users;const t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
  await rolesLoad();
- $('#ub').innerHTML=USERS.map(u=>`<tr><td class="ck"><input type="checkbox" class="usel" value="${esc(u.username)}"></td><td class="id">${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${u.is_admin?'<span class="chip">администратор</span>':'<span class="chip">пользователь</span>'}${u.source=='ad'?'<span class="chip" title="Учётка из Active Directory: пароль и группы берутся из AD при каждом входе">AD</span>':''}</td>
+ $('#ub').innerHTML=USERS.map(u=>`<tr><td class="ck"><input type="checkbox" class="usel" value="${esc(u.username)}"></td><td class="id">${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${u.is_admin?'<span class="chip">администратор</span>':'<span class="chip">пользователь</span>'}${u.source=='ad'?'<span class="chip" title="Учётка из Active Directory: пароль и группы берутся из AD при каждом входе">AD</span>':''}${u.pin?(u.pin_locked?'<span class="chip w" title="5 неверных ПИН — вход через домен заблокирован до сброса">ПИН заблокирован</span>':'<span class="chip" title="Входит через домен (Kerberos) с ПИН">ПИН</span>'):''}</td>
  <td><button class="gpick" data-c="grp" data-u="${esc(u.username)}" title="Выбрать группы">${(u.groups||[]).map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}<span class="ar">▾</span></button></td><td>${roleSel('urole',u.username,u.role,true)}${(u.ad_roles||[]).map(r=>`<span class="chip" title="Из сопоставления групп AD">AD: ${esc(roleTitle(r))}</span>`).join('')}${u.can_connect||u.can_password?`<span class="chip w" title="Старые отдельные галочки: ${u.can_connect?'подключение ':''}${u.can_password?'пароли':''}">+ отдельные права</span>`:''}</td><td>${u.is_admin?'<span class="mut">все</span>':u.devices}</td><td>${t(u.last_login)}</td>
- <td><div class="acts">${u.is_admin?'':`<button class="p" data-c="devs" data-u="${esc(u.username)}">Компьютеры</button>`}<button data-c="edit" data-u="${esc(u.username)}">Изменить</button>${u.totp?`<button data-c="tfar" data-u="${esc(u.username)}" title="2FA включена. Сбросить, если потерян телефон">🔐 сброс 2FA</button>`:''}${u.username!=ME.username?`<button class="d" data-c="udel" data-u="${esc(u.username)}">✕</button>`:''}</div></td></tr>`).join('')}
+ <td><div class="acts">${u.is_admin?'':`<button class="p" data-c="devs" data-u="${esc(u.username)}">Компьютеры</button>`}<button data-c="edit" data-u="${esc(u.username)}">Изменить</button>${u.totp?`<button data-c="tfar" data-u="${esc(u.username)}" title="2FA включена. Сбросить, если потерян телефон">🔐 сброс 2FA</button>`:''}${u.pin?`<button data-c="pinr" data-u="${esc(u.username)}" title="Забыт или заблокирован ПИН: при следующем входе через домен пользователь придумает новый; запомненные браузеры отвязываются">🔢 сброс ПИН</button>`:''}${u.username!=ME.username?`<button class="d" data-c="udel" data-u="${esc(u.username)}">✕</button>`:''}</div></td></tr>`).join('')}
 $('#ub').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const u=USERS.find(x=>x.username==b.dataset.u);if(!u)return;
  if(b.dataset.c=='devs')openDevs(u);
  if(b.dataset.c=='tfar'){if(!confirm('Выключить двухфакторную защиту у '+u.username+' и завершить его сессии? Делайте это, только если он потерял телефон.'))return;
   const r=await fetch('/admin/api/users/'+encodeURIComponent(u.username)+'/2fa-reset',{method:'POST',headers:H});toast(r.ok?'2FA сброшена':'Ошибка '+r.status);users();return}
+ if(b.dataset.c=='pinr'){if(!confirm('Сбросить ПИН у '+u.username+'? При следующем входе через домен он придумает новый, запомненные браузеры отвяжутся.'))return;
+  const r=await fetch('/admin/api/users/'+encodeURIComponent(u.username)+'/pin/reset',{method:'POST',headers:H});toast(r.ok?'ПИН сброшен':'Ошибка '+r.status);users();return}
  if(b.dataset.c=='grp'){openGpop(b,u);return}
  if(b.dataset.c=='edit'){$('#uName').value=u.username;$('#uDisp').value=u.display_name||'';$('#uGrp').value=(u.groups||[]).join(', ');$('#uAdm').checked=u.is_admin;$('#uPw').value='';$('#uPw').placeholder='оставьте пустым — без изменений';$('#uName').focus()}
  if(b.dataset.c=='udel'&&confirm('Удалить пользователя '+u.username+'? Он выйдет из RustDesk на всех компьютерах.')){await api('/admin/api/users/'+encodeURIComponent(u.username),{method:'DELETE',headers:H});users();toast('Удалено')}});
@@ -605,7 +618,19 @@ document.querySelectorAll('.nav2 button').forEach(b=>b.addEventListener('click',
 $('#navReset').onclick=()=>{try{localStorage.removeItem('rds_navorder')}catch(e){}const def={sec:['dev','usr','grp','sw','ad','sInst'],set:['role','sView','sConn','sAgent','sJobs','sBk','sPwr']};document.querySelectorAll('#nav .ng').forEach(g=>(def[g.dataset.g]||[]).forEach(t=>{const b=g.querySelector('[data-tab="'+t+'"]');if(b)g.appendChild(b)}));toast('Порядок меню сброшен')};
 $('#menuBtn').onclick=e=>{e.stopPropagation();if(MQS.matches)sideOpen(!$('#side').classList.contains('on'));else miniSet(!$('#app').classList.contains('mini'))};$('#scrim').onclick=sideClose;
 document.addEventListener('keydown',e=>{if(e.key=='Escape')sideClose()});
-async function adLoad(){const d=await api('/admin/api/ad');$('#adKind').value=d.kind||'ad';$('#adUrl').value=d.url;$('#adBase').value=d.base_dn;$('#adBind').value=d.bind_user;$('#adPw').value=d.bind_pw;
+// вход через домен (Kerberos): keytab, включение, состояние
+async function krbLoad(){let d;try{d=await api('/admin/api/kerberos')}catch(_){return}const need='HTTP/'+d.host+'@'+d.realm,has=(d.principals||[]).includes(need);
+ document.querySelectorAll('.krbH').forEach(x=>x.textContent=d.host);document.querySelectorAll('.krbR').forEach(x=>x.textContent=d.realm||'ДОМЕН');
+ $('#krbOn').checked=!!d.on;$('#krbDel').hidden=!d.keytab;
+ $('#krbSt').innerHTML=(d.keytab?`Keytab: ${(d.principals||[]).map(p=>`<code>${esc(p)}</code>`).join(', ')}`+(has?'':` <span class="chip w" title="Нет ключа для адреса этой панели">нет ${esc(need)}</span>`):'Keytab не загружен')+
+  ` · вход через домен ${d.on?'<b>включён</b>':'выключен'} · ПИН задан у ${d.pins}, запомненных браузеров ${d.devices}`}
+async function krbPost(b,okMsg){const r=await fetch('/admin/api/kerberos',{method:'POST',headers:H,body:JSON.stringify(b)});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);krbLoad();return false}toast(okMsg);krbLoad();return true}
+$('#krbFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;const b=new Uint8Array(await f.arrayBuffer());let s='';b.forEach(x=>s+=String.fromCharCode(x));
+ await krbPost({keytab_b64:btoa(s)},'Keytab загружен');e.target.value=''};
+$('#krbOn').onchange=e=>krbPost({on:e.target.checked},e.target.checked?'Вход через домен включён':'Вход через домен выключен');
+$('#krbDel').onclick=()=>{if(confirm('Удалить keytab? Вход через домен выключится, ПИН пользователей сохранятся.'))krbPost({delete_keytab:true},'Keytab удалён')};
+async function adLoad(){krbLoad();const d=await api('/admin/api/ad');$('#adKind').value=d.kind||'ad';$('#adUrl').value=d.url;$('#adBase').value=d.base_dn;$('#adBind').value=d.bind_user;$('#adPw').value=d.bind_pw;
  $('#adAdm').value=d.admin_group;$('#adPre').value=d.group_prefix;$('#adOn').checked=d.enabled=='1';$('#adOut').textContent=d.users?('Пользователей из AD в панели: '+d.users):''}
 const adBody=()=>({kind:$('#adKind').value,url:$('#adUrl').value.trim(),base_dn:$('#adBase').value.trim(),bind_user:$('#adBind').value.trim(),bind_pw:$('#adPw').value,admin_group:$('#adAdm').value.trim(),group_prefix:$('#adPre').value,enabled:$('#adOn').checked});
 $('#adf').onsubmit=async e=>{e.preventDefault();const r=await fetch('/admin/api/ad',{method:'POST',headers:H,body:JSON.stringify(adBody())});toast(r.ok?'Сохранено':'Ошибка '+r.status);if(r.ok)adLoad()};
