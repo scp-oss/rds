@@ -14,7 +14,7 @@ akey_save() { [ "$AKC" = 1 ] || return 0; K=$(printf '%s' "$1" | sed -n 's/.*"ak
   mkdir -p "$AKDIR" && (umask 077; printf '%s' "$K" > "$AKF.tmp") && mv -f "$AKF.tmp" "$AKF" && chmod 600 "$AKF" && AK="$K"; }
 js() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 say() { [ -n "${RD_HW_TASK:-}" ] || echo "$*"; }
-GMEM=""; BV=""; BN=""; CORES=""; THR=""; RTYPE=""; BTN=""; BTS=""; CPU=""; GPU=""; RAM=""; DISK=""; NT=""; SPD=""; NICN=""; MAC=""; LIP=""; USERS=""; LOGGED=""; ID="${RD_ID:-}"; PR=""
+GMEM=""; BV=""; BN=""; CORES=""; THR=""; RTYPE=""; RMODS=""; RSLOTS=""; BTN=""; BTS=""; CPU=""; GPU=""; RAM=""; DISK=""; NT=""; SPD=""; NICN=""; MAC=""; LIP=""; USERS=""; LOGGED=""; ID="${RD_ID:-}"; PR=""
 arp_mac() { ping -c 1 -W 1 "$1" >/dev/null 2>&1 || ping -c 1 -t 1 "$1" >/dev/null 2>&1
   { ip neigh show "$1" 2>/dev/null; arp -n "$1" 2>/dev/null; } | grep -oiE '([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}' | head -1 | tr 'A-F' 'a-f'; }
 get() { if command -v curl >/dev/null 2>&1; then curl -fsSL -m 60 "$1"; else wget -qO- -T 60 "$1"; fi; }
@@ -303,6 +303,10 @@ else
   if command -v dmidecode >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then
     RAM=$(dmidecode -t 17 2>/dev/null | awk '/^\tSize: [0-9]+ (MB|GB)/{s+=($3=="GB")?$2*1024:$2} END{if(s>0) printf "%.0f", s*1048576}')
     RTYPE=$(dmidecode -t 17 2>/dev/null | awk -F': ' '/^\tType: /{print $2}' | grep -vE '^(Unknown|Other|RAM)$' | sort -u | paste -sd/ -)
+    # planks (sizes in bytes) and slots: each "Memory Device" is a slot, "No Module Installed" — empty
+    RMODS=$(dmidecode -t 17 2>/dev/null | awk '/^\tSize: [0-9]+ (MB|GB)/{printf "%s%.0f", (n++?";":""), (($3=="GB")?$2*1024:$2)*1048576}')
+    RSLOTS=$(dmidecode -t 17 2>/dev/null | grep -c '^Memory Device')
+    [ "$RSLOTS" = 0 ] && RSLOTS=""
   fi
   [ -n "$RAM" ] || RAM=$(awk '/^MemTotal:/{g=$2/1048576; r=int(g/2); if (r*2<g) r++; printf "%.0f", r*2*1073741824}' /proc/meminfo 2>/dev/null)
   DEV=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
@@ -333,8 +337,8 @@ if [ -n "${RD_HW_TASK:-}" ] && [ "$(id -u)" = 0 ]; then
   done
 fi
 PRJ=$(printers); SCJ=$(scanners); AVJ=$(antivirus); SWJ=$(software)
-J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","bt_name":"%s","bt_state":"%s"}' \
-  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$BTN")" "$BTS")
+J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","ram_mods":"%s","ram_slots":"%s","bt_name":"%s","bt_state":"%s"}' \
+  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$RMODS")" "$(js "$RSLOTS")" "$(js "$BTN")" "$BTS")
 post() { if command -v curl >/dev/null 2>&1; then curl -fsS -m 20 -H 'Content-Type: application/json' -d "$J" "$1/api/rds/hwinfo"; else wget -qO- -T 20 --header='Content-Type: application/json' --post-data="$J" "$1/api/rds/hwinfo"; fi; }
 if HR=$(post "$API" 2>/dev/null) || HR=$(post "$BASE" 2>/dev/null); then
   akey_save "$HR"

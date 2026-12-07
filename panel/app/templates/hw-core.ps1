@@ -52,16 +52,20 @@ function Get-HwInfo {
     try { $co = 0; $th = 0; foreach ($p in @(Get-WmiObject Win32_Processor)) { $co += [int]$p.NumberOfCores; $th += [int]$p.NumberOfLogicalProcessors }
           if ($co) { $h.cpu_cores = [string]$co }; if ($th) { $h.cpu_threads = [string]$th } } catch {}
     # RAM size + type (SMBIOSMemoryType: 20 DDR, 21 DDR2, 24 DDR3, 26 DDR4, 34 DDR5, 27/28 LPDDR, 29 LPDDR2, 30 LPDDR3, 35 LPDDR5)
-    $h.ram_type = ''
+    $h.ram_type = ''; $h.ram_mods = ''; $h.ram_slots = ''
     try {
-        $sum = 0; $types = @{}
+        $sum = 0; $types = @{}; $mods = @()
         foreach ($m in @(Get-WmiObject Win32_PhysicalMemory)) {
-            $sum += [double]$m.Capacity
+            $sum += [double]$m.Capacity; if ([double]$m.Capacity -gt 0) { $mods += ([string][int64]$m.Capacity) }
             $t = [int]$m.SMBIOSMemoryType; if (-not $t) { $t = [int]$m.MemoryType }
             $nm = @{ 20 = 'DDR'; 21 = 'DDR2'; 22 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 27 = 'LPDDR'; 28 = 'LPDDR2'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }[$t]
             if ($nm) { $types[$nm] = 1 }
         }
         $h.ram_type = (@($types.Keys) | Sort-Object) -join '/'
+        # planks installed (sizes, bytes) and slots on the board (system memory arrays: Use = 3)
+        $h.ram_mods = $mods -join ';'
+        $sl = 0; foreach ($a in @(Get-WmiObject Win32_PhysicalMemoryArray)) { if ([int]$a.Use -eq 3 -or -not $a.Use) { $sl += [int]$a.MemoryDevices } }
+        if ($sl -lt $mods.Count) { $sl = $mods.Count }; if ($sl -gt 0) { $h.ram_slots = [string]$sl }
         if ($sum -gt 0) { $h.ram = [string]$sum } else { $h.ram = [string](Get-WmiObject Win32_ComputerSystem).TotalPhysicalMemory }
     } catch {}
     # system disk: C: -> partition -> physical disk index
@@ -380,7 +384,7 @@ function Get-ScannersJson {
     } catch {}
     return ('[' + ($items -join ',') + ']')
 }
-function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'bt_name', 'bt_state', 'win_key', 'win_bios', 'win_part', 'win_pid', 'off_key', 'off_part', 'off_pid')) {
+function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'ram_mods', 'ram_slots', 'bt_name', 'bt_state', 'win_key', 'win_bios', 'win_part', 'win_pid', 'off_key', 'off_part', 'off_pid')) {
     $o = ''
     foreach ($k in $keys) { $o += (',"' + $k + '":' + (JStr ([string]$h[$k]))) }
     return $o

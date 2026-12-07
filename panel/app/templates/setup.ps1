@@ -241,7 +241,7 @@ function Stage-Register {
     $body = '{"token":' + (JStr $TOKEN) + ',"group_b64":' + (JStr $gb) + ',"akey":' + (JStr $ak) + ',"id":' + (JStr $id) + ',"hostname":' + (JStr $env:COMPUTERNAME) + ',"username":' + (JStr $env:USERNAME) +
             ',"os":"windows","master":' + $m + ',"password":' + (JStr $pw) +
             ',"local_ip":' + (JStr $lip) + ',"ext_ip":' + (JStr $eip) + ',"mac":' + (JStr $mac) + ',"want_master":' + $wm +
-            (HwJson (Get-HwInfo) @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'bt_name', 'bt_state')) +
+            (HwJson (Get-HwInfo) @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'ram_mods', 'ram_slots', 'bt_name', 'bt_state')) +
             ',"printers":' + (JStr (Get-PrintersJson)) + ',"scanners":' + (JStr (Get-ScannersJson)) + ',"antivirus":' + (JStr (Get-AvJson)) + ',"software":' + (JStr (Get-SoftwareJson)) + '}'
     $ok = $false
     # rds.* goes straight to our proxy (modern TLS only); rd01 is behind Cloudflare and also accepts old Windows 7 TLS

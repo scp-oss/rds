@@ -15,7 +15,7 @@ ADMIN_HOST = E("ADMIN_HOST", "rds.example.com")
 CLIENT_HOST = E("CLIENT_HOST", "rd.example.com")
 RDS_HOST = E("RDS_HOST", "rds.example.com")          # ID/relay сервер для клиентов (стандартные порты)
 API_URL = E("API_URL") or f"https://{ADMIN_HOST}"    # api-server в клиентах (другой адрес — если админка не на 443, напр. через CLIENT_HOST)
-CLIENT_URL = E("CLIENT_URL", f"https://{CLIENT_HOST}")
+CLIENT_URL = (E("CLIENT_URL") or f"https://{CLIENT_HOST}").rstrip("/")   # с портом, если страница клиентов не на 443
 ADMIN_USER = E("ADMIN_USER", "admin")
 ADMIN_PASSWORD = E("ADMIN_PASSWORD", "")
 def _secret():
@@ -95,7 +95,7 @@ with db() as c:
         installed_at bigint, sysinfo_at bigint, last_seen bigint, last_ip text, source text,
         group_name text default '', owner text default '', local_ip text default '', ext_ip text default '', mac text default '', want_master int)""")
     c.execute("alter table devices add column if not exists want_master int")
-    for col in ("disk", "nic", "hw_at", "hw_cpu", "hw_ram", "gpu", "printers", "pc_users", "logged_user", "scanners", "activation", "office", "office_detail", "board", "gpu_mem", "cpu_cores", "cpu_threads", "ram_type", "bt", "antivirus", "software", "sw_at", "cmd", "cmd_at", "cmd_result", "agent_at", "keys"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    for col in ("disk", "nic", "hw_at", "hw_cpu", "hw_ram", "gpu", "printers", "pc_users", "logged_user", "scanners", "activation", "office", "office_detail", "board", "gpu_mem", "cpu_cores", "cpu_threads", "ram_type", "ram_mods", "ram_slots", "ram_used", "bt", "antivirus", "software", "sw_at", "cmd", "cmd_at", "cmd_result", "agent_at", "keys"): c.execute(f"alter table devices add column if not exists {col} text default ''")
     c.execute("create table if not exists hw_history(id text, ts bigint, field text, old text, new text)")
     c.execute("create index if not exists hw_history_id on hw_history(id, ts)")
     c.execute("""create table if not exists users(
@@ -151,6 +151,11 @@ with db() as c:
     c.execute("insert into device_groups(id, group_name) select id, group_name from devices where coalesce(group_name,'')<>'' on conflict do nothing")
     # имя и фамилия пользователя ПК: person — вписано вручную (ПК не в домене), person_ad — displayName из AD/FreeIPA
     for col in ("person", "person_ad"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    # 1.0.7: локация и телефон ПК — значение из справочника (dicts) или новое (сразу попадает в справочник)
+    for col in ("location", "phone"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    c.execute("create table if not exists dicts(kind text, value text, primary key(kind, value))")
+    # когда запись ПК появилась в панели: свежую (ещё не привязанную) запись установщик может зарегистрировать и в строгом режиме
+    c.execute("alter table devices add column if not exists first_seen bigint")
     # каталог программ и задания установки/удаления (агент забирает раз в минуту через /api/rds/poll)
     c.execute("""create table if not exists sw_packages(id bigserial primary key, name text, platform text, kind text,
         source text default '', file text default '', file_name text default '', file_size bigint default 0, sha256 text default '',
@@ -333,7 +338,7 @@ def now(): return int(time.time())
 def upsert(id_, **f):
     with db() as c:
         if not c.execute("select 1 from devices where id=?", (id_,)).fetchone():
-            c.execute("insert into devices(id) values(?)", (id_,))
+            c.execute("insert into devices(id, first_seen) values(?,?)", (id_, now()))
         if f:
             c.execute(f"update devices set {', '.join(k + '=?' for k in f)} where id=?", (*f.values(), id_))
 
@@ -547,10 +552,21 @@ def seen_map(ids):
     vals = _rcall(lambda r: r.mget(["rds:seen:" + i for i in ids]), None) or []
     return {i: int(v) for i, v in zip(ids, vals) if v}
 def sign(v): return hmac.new(SECRET, v.encode(), hashlib.sha256).hexdigest()
-SESSION_TTL = 12 * 3600
+SESSION_TTL = 12 * 3600   # по умолчанию; действующее — sess_ttl() (Настройки → Таймауты и сроки)
+# ключ: (по умолчанию, мин, макс, единица в секундах, текст ошибки)
+TIME_KEYS = {"session_ttl_h": (12, 1, 168, 3600, "Длительность входа: от 1 до 168 часов"),
+             "elev_ttl_min": (15, 1, 120, 60, "Подтверждение 2FA действует: от 1 до 120 минут"),
+             "pin_dev_days": (180, 1, 365, 86400, "Вход по ПИН помнится: от 1 до 365 дней")}
+def time_cfg(k):
+    d, lo, hi, _, _ = TIME_KEYS[k]
+    try: return max(lo, min(hi, int(setting(k, str(d)))))
+    except ValueError: return d
+def sess_ttl(): return time_cfg("session_ttl_h") * 3600
+def elev_ttl(): return time_cfg("elev_ttl_min") * 60
+def dev_ttl(): return time_cfg("pin_dev_days") * 86400
 def make_cookie(user):
     u = get_user(user); ver = int((u["sess_ver"] if u else 0) or 0)
-    v = f"{user}|{now() + SESSION_TTL}|{ver}"; return v + "|" + sign("s2|" + v)
+    v = f"{user}|{now() + sess_ttl()}|{ver}"; return v + "|" + sign("s2|" + v)
 API_TOKEN_PREFIX = "rdsapi_"
 
 def _bearer(req):
@@ -721,6 +737,7 @@ async def sysinfo(req: Request):
     if not ID_RX.match(i): return PlainTextResponse("ID_NOT_FOUND")
     with db() as c: known = c.execute("select 1 from devices where id=?", (i,)).fetchone()
     if not known and not in_hbbs(i): return PlainTextResponse("ID_NOT_FOUND")
+    dedupe_by_uuid(i, clip(j.get("hostname")))   # тот же ПК с новым ID (без агента) — перенести старую запись
     upsert(i, hostname=clip(j.get("hostname")), username=clip(j.get("username")), os=clip(j.get("os")),
            version=clip(j.get("version"), 40), cpu=clip(j.get("cpu")), memory=clip(j.get("memory"), 40),
            sysinfo_at=now(), last_seen=now(), **ip_fields(req))
@@ -730,13 +747,20 @@ async def sysinfo(req: Request):
 @app.post("/api/sysinfo_ver")
 async def sysinfo_ver(): return PlainTextResponse("")
 
+FRESH_SEC = 1800   # запись ПК младше 30 минут без ключа агента и без отчёта установщика считается новой установкой
+
 @app.post("/api/rds/register")
 async def register(req: Request):
     j = await body_json(req)
     i = str(j.get("id", ""))
     if not ID_RX.match(i): raise HTTPException(400, "bad id")
-    with db() as c: known = c.execute("select 1 from devices where id=?", (i,)).fetchone()
-    if not known:   # новый ПК: общий токен + час на привязку агента (его первый запрос получит ключ)
+    rebind_by_key(i, str(j.get("akey") or ""))   # переустановка на ПК, у которого сменился ID RustDesk
+    with db() as c: known = c.execute("select coalesce(agent_key_sha,'') as k, installed_at, first_seen from devices where id=?", (i,)).fetchone()
+    # RustDesk сразу после установки сам отмечается в панели (heartbeat) и заводит запись раньше, чем установщик пришлёт
+    # отчёт. Такая запись — без ключа агента, ни разу не регистрировалась установщиком и появилась только что:
+    # это та же новая установка (иначе в строгом режиме отчёт отклонялся — без пароля и без группы из приглашения)
+    fresh = bool(known) and not known["k"] and not known["installed_at"] and now() - int(known["first_seen"] or 0) < FRESH_SEC
+    if not known or fresh:   # новый ПК: общий токен + час на привязку агента (его первый запрос получит ключ)
         if not REG_TOKEN or not hmac.compare_digest(str(j.get("token", "")), REG_TOKEN): raise HTTPException(403)
     else:           # уже известный: привязанный — только своим ключом (переустановка на том же ПК)
         agent_auth(j)
@@ -752,7 +776,7 @@ async def register(req: Request):
     hw = hw_fields(j)
     if "want_master" in j: f["want_master"] = 1 if j.get("want_master") in (True, 1, "1", "true") else 0   # какой вариант скачали
     if not row or " / " not in (row["os"] or ""): f["os"] = clip(j.get("os"), 20)
-    if not known: f["agent_bind_until"] = str(now() + 3600)
+    if not known or fresh: f["agent_bind_until"] = str(now() + 3600)
     upsert(i, **f); apply_hw(i, hw)
     # установка по ссылке rd01/#группа: метка из установщика, иначе — по IP, с которого скачали пакет
     gb = re.sub(r"[^A-Za-z0-9_-]", "", str(j.get("group_b64") or ""))[:200]; grp = None
@@ -1038,15 +1062,36 @@ def power_text(act, cfg):
     return cfg["message"].replace("{действие}", "выключен" if act == "shutdown" else "перезагружен").replace("{время}", human_secs(d))
 
 # Права шаблонов. Действуют только на ПК групп пользователя; опасные действия — с кодом 2FA и в журнал.
-PERM_KEYS = {"hw": "Железо и ПО ПК (просмотр, «обновить данные»)", "connect": "Подключение к ПК",
+PERM_KEYS = {"hw": "Железо и ПО ПК (просмотр)", "refresh": "«Обновить данные» на ПК", "connect": "Подключение к ПК",
              "password": "Пароли клиентов RustDesk", "power": "Выключение, перезагрузка, Wake-on-LAN",
-             "update": "Обновление RustDesk на ПК", "deploy": "Установка и удаление ПО из каталога"}
-BUILTIN_ROLES = [("viewer", "Наблюдатель", ["hw"]), ("operator", "Оператор", ["hw", "connect", "password"]),
-                 ("tech", "Техник", ["hw", "connect", "password", "power", "update", "deploy"]), ("admin", "Администратор", ["*"])]
+             "update": "Обновление RustDesk на ПК", "deploy": "Установка и удаление ПО из каталога",
+             "keys": "Ключи Windows и Office (полностью)", "edit": "Заметка и «Пользователь ПК»", "groups": "Распределять ПК по группам",
+             "delete": "Удалять ПК из панели", "log": "Журнал подключений", "export": "Выгрузка списков (CSV)",
+             "invite": "Приглашения в свои группы (ссылка и код)", "reports": "Отчёты по железу (выборки, CSV)"}
+# плагины-действия (app/plugins/*.json) добавляют свои права «plugin:<id>» — см. ниже, после загрузки плагинов
+BUILTIN_ROLES = [("viewer", "Наблюдатель", ["hw", "refresh"]), ("operator", "Оператор", ["hw", "refresh", "connect", "password", "log"]),
+                 ("tech", "Техник", ["hw", "refresh", "connect", "password", "power", "update", "deploy", "keys", "edit", "log", "export", "reports"]),
+                 ("admin", "Администратор", ["*"])]
 with db() as c:
     for n, t, ps in BUILTIN_ROLES:
         c.execute("insert into roles(name, title, perms, builtin, created_at) values(?,?,?,1,?) on conflict do nothing", (n, t, json.dumps(ps), now()))
     c.execute("update roles set perms='[\"*\"]', title='Администратор', builtin=1 where name='admin'")
+    # 1.0.7: «обновить данные» отделено от просмотра железа — кто мог смотреть, сохраняет и кнопку; встроенным — новые права
+    if not c.execute("select 1 from settings where k='perm_mig_107'").fetchone():
+        for r in c.execute("select name, perms from roles").fetchall():
+            ps = json.loads(r["perms"] or "[]")
+            add = {"viewer": ["refresh"], "operator": ["refresh", "log"], "tech": ["refresh", "keys", "edit", "log", "export"]}.get(r["name"], ["refresh"] if "hw" in ps else [])
+            if "hw" in ps or r["name"] in ("viewer", "operator", "tech"):
+                ps2 = sorted(set(ps) | set(add))
+                if ps2 != sorted(ps): c.execute("update roles set perms=? where name=?", (json.dumps(ps2), r["name"]))
+        c.execute("insert into settings(k, v) values('perm_mig_107', '1') on conflict do nothing")
+    # 1.0.7: «Отчёты» — встроенному «Технику»
+    if not c.execute("select 1 from settings where k='perm_mig_107r'").fetchone():
+        r = c.execute("select perms from roles where name='tech'").fetchone()
+        if r:
+            ps = set(json.loads(r["perms"] or "[]")) | {"reports"}
+            c.execute("update roles set perms=? where name='tech'", (json.dumps(sorted(ps)),))
+        c.execute("insert into settings(k, v) values('perm_mig_107r', '1') on conflict do nothing")
 
 def roles_all():
     with db() as c: return {r["name"]: {"name": r["name"], "title": r["title"], "perms": json.loads(r["perms"] or "[]"), "builtin": bool(r["builtin"])}
@@ -1109,12 +1154,12 @@ async def login(req: Request):
         if rs is not None: return JSONResponse({"detail": resync_msg(rs), "need_otp": True, "resync": True}, 401)
         if not st:
             fail_add(ip); time.sleep(1); return JSONResponse({"detail": "Неверный код", "need_otp": True}, 401)
-        with db() as c: c.execute("update users set elev_until=? where username=?", (now() + ELEV_TTL, u["username"]))
+        with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
     fail_clear(ip)
     admin_log(u["username"], ip, "вход в панель" + (" (2FA)" if u["totp_on"] else ""))
     r = JSONResponse({"ok": True})
     with db() as c: c.execute("update users set last_login=? where username=?", (now(), u["username"]))
-    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict")
+    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=sess_ttl(), httponly=True, secure=True, samesite="strict")
     return r
 
 # ---------------------------------------------------------------- вход через домен (Kerberos / SPNEGO) + ПИН
@@ -1167,7 +1212,7 @@ def dev_user(req):
     if not tok: return None, ""
     h = hashlib.sha256(tok.encode()).hexdigest()
     with db() as c: d = c.execute("select * from pin_devices where token_sha=?", (h,)).fetchone()
-    if not d or int(d["created_at"] or 0) < now() - DEV_TTL: return None, h
+    if not d or int(d["created_at"] or 0) < now() - dev_ttl(): return None, h
     u = get_user(d["username"])
     return (u if u and (u["pin_hash"] or "") else None), h
 
@@ -1181,10 +1226,10 @@ def _login_ok(req, u, how, new_device=False, dev_sha=""):
             tok = secrets_token(32)
             c.execute("insert into pin_devices(token_sha, username, created_at, last_used, ip, ua) values(?,?,?,?,?,?)",
                       (hashlib.sha256(tok.encode()).hexdigest(), u["username"], now(), now(), clip(ip, 60), clip(req.headers.get("user-agent"), 200)))
-            r.set_cookie("rds_dev", tok, max_age=DEV_TTL, httponly=True, secure=True, samesite="strict")
+            r.set_cookie("rds_dev", tok, max_age=dev_ttl(), httponly=True, secure=True, samesite="strict")
         elif dev_sha:
             c.execute("update pin_devices set last_used=?, ip=? where token_sha=?", (now(), clip(ip, 60), dev_sha))
-    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict")
+    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=sess_ttl(), httponly=True, secure=True, samesite="strict")
     return r
 
 @app.get("/login/kerberos/status")
@@ -1349,7 +1394,7 @@ async def me_2fa_enable(req: Request):
     with db() as c: c.execute("update users set totp_on=1 where username=?", (u["username"],))
     bump_sessions(u["username"])
     r = JSONResponse({"ok": True})
-    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict")
+    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=sess_ttl(), httponly=True, secure=True, samesite="strict")
     print(f"[2fa] {u['username']}: включена", flush=True); return r
 
 @app.post("/admin/api/me/2fa/disable")
@@ -1362,7 +1407,7 @@ async def me_2fa_disable(req: Request):
     with db() as c: c.execute("update users set totp_on=0, totp_secret='', totp_drift=0, totp_resync='' where username=?", (u["username"],))
     bump_sessions(u["username"])
     r = JSONResponse({"ok": True})
-    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict")
+    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=sess_ttl(), httponly=True, secure=True, samesite="strict")
     print(f"[2fa] {u['username']}: выключена", flush=True); return r
 
 @app.get("/api/time")
@@ -1385,8 +1430,8 @@ async def me_elevate(req: Request):
     if rs is not None: raise HTTPException(409, resync_msg(rs))
     if not st:
         fail_add(ip); time.sleep(1); admin_log(u["username"], ip, "подтверждение кодом", "", 0); raise HTTPException(400, "Неверный код")
-    with db() as c: c.execute("update users set elev_until=? where username=?", (now() + ELEV_TTL, u["username"]))
-    admin_log(u["username"], ip, "подтверждение кодом"); return {"ok": True, "until": now() + ELEV_TTL}
+    with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
+    admin_log(u["username"], ip, "подтверждение кодом"); return {"ok": True, "until": now() + elev_ttl()}
 
 @app.get("/admin/api/adminlog")
 def admin_log_list(req: Request):
@@ -1420,7 +1465,8 @@ def hbbs_peers():
 @app.get("/admin/api/devices")
 def devices(req: Request):
     u = panel_user(req); me = u["username"]; adm = bool(u["is_admin"])
-    rows = [dict(r) for r in visible_devices(u)]; dg = dev_groups()
+    rows = [dict(r) for r in visible_devices(u)]; dg = dev_groups(); fullk = u["is_admin"] or perms(u).get("keys")
+    with db() as c: unames = {r[0]: r[1] or "" for r in c.execute("select username, display_name from users")}   # имя пользователя панели — для поиска
     with db() as c:
         favs = {r[0] for r in c.execute("select id from favs where username=?", (me,))}
         hwch = {r[0]: r[1] for r in c.execute("select id, max(ts) from hw_history where ts>? group by id", (now() - 14 * 86400,))}
@@ -1434,6 +1480,10 @@ def devices(req: Request):
         r["has_hw"] = bool(r.get("hw_cpu") or r.get("cpu")); r.pop("printers", None); r.pop("scanners", None); r.pop("antivirus", None); r["sw_count"] = len(json.loads(r.pop("software", None) or "[]"))
         r["agent_ok"] = now() - int(r.get("agent_at") or 0) < 300
         r["agent_bound"] = bool(r.pop("agent_key_sha", "")); r.pop("agent_key_at", None); r.pop("agent_bind_until", None)
+        # ключи Windows/Office в список не отдаём (раньше уходили целиком всем, кто видит ПК); для поиска — kq:
+        # коды продукта и последние 5 символов ключа — всем, полные ключи — только администратору (как в карточке ПК)
+        r["kq"] = key_search_text(r.pop("keys", None), fullk)
+        r["owner_name"] = unames.get(r.get("owner") or "", "")
         r["inst_user"] = r.get("inst_user") or r.get("username") or ""
         r["groups"] = dg.get(r["id"], [])
         lu = str(r.get("logged_user") or ""); dom = lu.split("\\")[0] if "\\" in lu else ""
@@ -1484,12 +1534,12 @@ def device_password(i: str, req: Request):
 
 @app.post("/admin/api/devices/{i}/note")
 async def device_note(i: str, req: Request):
-    admin_only(req); csrf(req); j = await body_json(req)
+    need_perm(req, "edit", i); csrf(req); j = await body_json(req)
     upsert(i, note=clip(j.get("note"), 500)); return {"ok": True}
 
 @app.delete("/admin/api/devices/{i}")
 def device_delete(i: str, req: Request):
-    admin_only(req); csrf(req); stepup(req, "удаление ПК")
+    need_perm(req, "delete", i); csrf(req); stepup(req, "удаление ПК")
     with db() as c: c.execute("delete from devices where id=?", (i,)); c.execute("delete from device_groups where id=?", (i,))
     return {"ok": True}
 
@@ -1790,6 +1840,20 @@ def office_gvlk(part):
     part = str(part or "").strip().upper()
     return next((g for g in OFFICE_GVLK if part and g.endswith("-" + part)), "")
 
+def dev_platform(os_):
+    o = str(os_ or "").lower()
+    return "windows" if "windows" in o else "mac" if (o.startswith("mac") or "macos" in o) else ("linux" if o else "")
+
+def key_search_text(raw, full):
+    try: k = json.loads(raw or "{}")
+    except ValueError: k = {}
+    out = [str(k.get(f) or "") for f in ("win_pid", "off_pid", "win_part", "off_part")]
+    if full: out += [str(k.get(f) or "") for f in ("win_key", "win_bios", "off_key")]
+    for line in str(k.get("off_more") or "").splitlines():   # другие лицензии Office: имя|код продукта|последние 5|статус
+        p = line.split("|"); out += [p[1] if len(p) > 1 else "", p[2] if len(p) > 2 else ""]
+    out = [v.strip() for v in out if v and v.strip()]
+    return " ".join(out + [v.replace("-", "") for v in out if "-" in v])
+
 def keys_view(raw, full):
     """Для карточки ПК: администратору — полностью, остальным — только последние 5 символов."""
     try: k = json.loads(raw or "{}")
@@ -1955,6 +2019,16 @@ def hw_fields(j):
             try: f[k] = str(max(0, min(4096, int(str(j.get(k) or "0").strip() or 0)))) if str(j.get(k) or "").strip() else ""
             except ValueError: pass
     if "ram_type" in j: f["ram_type"] = re.sub(r"[^A-Za-z0-9/ -]", "", t("ram_type", 40))
+    if "ram_mods" in j or "ram_slots" in j:   # планки ОЗУ (размеры в байтах через «;») и слоты на материнской плате
+        mods = []
+        for x in str(j.get("ram_mods") or "").split(";")[:64]:
+            try: b = int(float(x))
+            except ValueError: continue
+            if b > 0: mods.append(f"{round(b / 1024 ** 3)} ГБ" if b >= 1024 ** 3 else f"{b // 1024 ** 2} МБ")
+        f["ram_mods"] = " + ".join(mods); f["ram_used"] = str(len(mods)) if mods else ""
+        try: sl = int(str(j.get("ram_slots") or "0").strip() or 0)
+        except ValueError: sl = 0
+        f["ram_slots"] = str(max(sl, len(mods))) if 0 < max(sl, len(mods)) <= 64 else ""
     if "bt_state" in j:
         st = str(j.get("bt_state") or ""); nm = re.sub(r"\((R|TM)\)|®|™", "", t("bt_name", 120)).strip()
         f["bt"] = {"ok": f"{nm or 'адаптер'} · включён", "disabled": f"{nm or 'адаптер'} · отключён", "error": f"{nm or 'адаптер'} · ошибка драйвера",
@@ -2068,10 +2142,10 @@ def device_hw(i: str, req: Request):
     lip = d.get("last_ip") or ""
     return {"id": i, "isp": isp_name(d.get("ext_ip") or ("" if is_private(lip) else lip)) if isp_on() else "",
             "hostname": d.get("hostname") or "", "os": d.get("os") or "",
-            "cpu": cpu_line(d.get("hw_cpu") or d.get("cpu") or "", d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
+            "cpu": cpu_line(d.get("hw_cpu") or d.get("cpu") or "", d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram_slots": d.get("ram_slots") or "", "ram_used": d.get("ram_used") or "", "ram_mods": d.get("ram_mods") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
             "disk": d.get("disk") or "", "nic": short_nic_line(d.get("nic") or ""), "mac": d.get("mac") or "", "local_ip": d.get("local_ip") or "",
             "ext_ip": d.get("ext_ip") or "", "users": d.get("pc_users") or "", "logged_user": d.get("logged_user") or "",
-            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"]), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
+            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"] or perms(u).get("keys")), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
             "from_rustdesk": not d.get("hw_cpu"),
             "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(),
             "cmd_win": f"iex ((New-Object Net.WebClient).DownloadString('{CLIENT_URL}/hw.ps1'))",
@@ -2084,6 +2158,57 @@ def _ak_sha(k): return hashlib.sha256(("rds-agent-key:" + k).encode()).hexdigest
 
 def agent_strict(): return setting("agent_key_strict", "0") == "1"
 
+# ID RustDesk на одном и том же ПК может смениться (Linux: служба запустила процесс в сеансе экрана входа или
+# другого пользователя со своим конфигом). Ключ агента доказывает, что это тот же компьютер: переносим запись.
+REBIND_LIVE = ("uuid", "username", "version", "last_seen", "last_ip", "sysinfo_at", "logged_user")
+def rebind_device(old, new):
+    """Перенести ПК old → new (тот же ключ агента): строка devices, группы, избранное, задания, история, журнал."""
+    if old == new or not ID_RX.match(old) or not ID_RX.match(new): return False
+    with db() as c:
+        o = c.execute("select * from devices where id=?", (old,)).fetchone()
+        if not o: return False
+        n = c.execute("select * from devices where id=?", (new,)).fetchone()
+        live = {k: n[k] for k in REBIND_LIVE if n and n[k] not in (None, "", 0, "0")}
+        if n and n["agent_key_sha"] and n["agent_key_sha"] != o["agent_key_sha"]: return False   # чужой привязанный ПК не трогаем
+        c.execute("delete from devices where id=?", (new,))
+        c.execute("update devices set id=? where id=?", (new, old))
+        if live: c.execute("update devices set " + ", ".join(f"{k}=?" for k in live) + " where id=?", (*live.values(), new))
+        for t in ("device_groups", "favs"):
+            key = "group_name" if t == "device_groups" else "username"
+            c.execute(f"insert into {t}(id, {key}) select ?, {key} from {t} where id=? on conflict do nothing", (new, old))
+            c.execute(f"delete from {t} where id=?", (old,))
+        c.execute("update sw_jobs set device_id=? where device_id=?", (new, old))
+        c.execute("update hw_history set id=? where id=?", (new, old))
+        c.execute("update audit set id=? where id=?", (new, old))
+        grp = [r[0] for r in c.execute("select group_name from device_groups where id=?", (new,))]
+        if grp: set_dev_groups(new, grp, c)   # devices.group_name = первая группа
+    print(f"[agent] ID ПК сменился: {old} → {new} — запись перенесена", flush=True)
+    admin_log("агент", "-", "ID ПК сменился, запись перенесена (тот же ключ агента)", f"{old} → {new} · {o['hostname'] or ''}")
+    return True
+
+def rebind_by_key(i, ak):
+    """Ключ агента принадлежит другому ПК → это тот же компьютер с новым ID RustDesk: перенести запись на i."""
+    if not ak or not ID_RX.match(i): return False
+    with db() as c:
+        r = c.execute("select id from devices where agent_key_sha=? and id<>?", (_ak_sha(ak), i)).fetchone()
+        cur = c.execute("select agent_key_sha from devices where id=?", (i,)).fetchone()
+    if not r or (cur and cur["agent_key_sha"]): return False
+    return rebind_device(r["id"], i)
+
+def dedupe_by_uuid(i, hostname):
+    """Защита от дублей без агента: новый ID с тем же uuid RustDesk (системный ID машины) и тем же именем ПК,
+    что у известного ПК, который сейчас НЕ на связи, — это тот же компьютер (сменился ID): перенести запись.
+    Если старый ПК на связи — это клон (у клонов ВМ uuid одинаковый), не склеиваем."""
+    hn = (hostname or "").strip().lower()
+    if not hn or not ID_RX.match(i): return False
+    with db() as c:
+        cur = c.execute("select uuid, agent_key_sha from devices where id=?", (i,)).fetchone()
+        if not cur or not (cur["uuid"] or "").strip() or cur["agent_key_sha"]: return False
+        o = c.execute("select id from devices where uuid=? and id<>? and lower(coalesce(hostname,''))=? "
+                      "and coalesce(last_seen,0) < ? order by coalesce(last_seen,0) desc limit 1",
+                      (cur["uuid"], i, hn, now() - ONLINE_SEC * 3)).fetchone()
+    return bool(o) and rebind_device(o["id"], i)
+
 def agent_auth(j, bind=False):
     """Агент ПК → панель. Привязанный ПК (agent_key_sha) — только своим ключом akey, общий токен не принимается.
     Не привязанный — общим REG_TOKEN (он есть в публичных скриптах), и если агент умеет хранить ключ (ak=1)
@@ -2093,6 +2218,7 @@ def agent_auth(j, bind=False):
     i = str(j.get("id", ""))
     if not ID_RX.match(i): raise HTTPException(400, "bad id")
     ak = str(j.get("akey") or "")
+    rebind_by_key(i, ak)   # тот же ПК пришёл с новым ID — сначала перенести запись
     with db() as c: r = c.execute("select agent_key_sha, agent_bind_until from devices where id=?", (i,)).fetchone()
     if r and r["agent_key_sha"]:
         if ak and hmac.compare_digest(_ak_sha(ak), r["agent_key_sha"]): return i, None
@@ -2473,15 +2599,132 @@ def admin_user_delete(name: str, req: Request):
 
 @app.post("/admin/api/devices/{i}/group")
 async def device_group(i: str, req: Request):
-    admin_only(req); csrf(req); j = await body_json(req)
+    u = need_perm(req, "groups", i); csrf(req); j = await body_json(req)
     groups = j.get("groups") if isinstance(j.get("groups"), list) else ([j.get("group")] if j.get("group") else [])
-    return {"ok": True, "groups": set_dev_groups(i, [clip(g, 60) for g in groups][:50])}
+    groups = [clip(g, 60) for g in groups][:50]
+    if not u["is_admin"]:   # не администратор: добавляет и убирает только свои группы, чужие у ПК остаются как были
+        with db() as c: mine = set(user_groups(c, u["username"]))
+        cur = set(dev_groups().get(i, []))
+        groups = sorted((cur - mine) | (set(groups) & mine), key=str.lower)
+    return {"ok": True, "groups": set_dev_groups(i, groups)}
 
 @app.post("/admin/api/devices/{i}/person")
 async def device_person(i: str, req: Request):
-    """Имя и фамилия пользователя ПК (вписывает админ; для ПК в домене имя берётся из AD)."""
-    admin_only(req); csrf(req); j = await body_json(req)
+    """Имя и фамилия пользователя ПК (вписывает админ или право «edit»; для ПК в домене имя берётся из AD)."""
+    need_perm(req, "edit", i); csrf(req); j = await body_json(req)
     upsert(i, person=" ".join(clip(j.get("person"), 120).split())); return {"ok": True}
+
+# ---------------------------------------------------------------- 1.0.7: локация и телефон ПК (справочники)
+DICT_KINDS = {"location": "Локация", "phone": "Телефон"}
+def dict_kind(k):
+    if k not in DICT_KINDS: raise HTTPException(404)
+    return k
+
+def dict_val(v): return " ".join(clip(v, 120).split())
+
+def dict_add(c, kind, v):
+    if v: c.execute("insert into dicts(kind, value) values(?,?) on conflict do nothing", (kind, v))
+
+@app.get("/admin/api/dicts")
+def dicts_get(req: Request):
+    panel_user(req)
+    out = {k: [] for k in DICT_KINDS}
+    with db() as c:
+        for r in c.execute("select kind, value from dicts order by lower(value)"):
+            if r["kind"] in out: out[r["kind"]].append(r["value"])
+        for k in DICT_KINDS:   # сколько ПК с каждым значением — для справочника в настройках
+            cnt = {r[0]: r[1] for r in c.execute(f"select {k}, count(*) from devices where coalesce({k},'')<>'' group by {k}")}
+            out[k + "_n"] = cnt
+    return out
+
+@app.post("/admin/api/dicts/{kind}")
+async def dicts_edit(kind: str, req: Request):
+    """Справочник: add — добавить значение, rename — переименовать (и у всех ПК), delete — убрать из списка (у ПК значение остаётся)."""
+    u = need_perm(req, "edit"); csrf(req); kind = dict_kind(kind); j = await body_json(req)
+    op, v, to = str(j.get("op") or ""), dict_val(j.get("value")), dict_val(j.get("to"))
+    if not v: raise HTTPException(400, "Пустое значение")
+    with db() as c:
+        if op == "add": dict_add(c, kind, v)
+        elif op == "rename":
+            if not to: raise HTTPException(400, "Пустое новое значение")
+            c.execute("delete from dicts where kind=? and value=?", (kind, v)); dict_add(c, kind, to)
+            c.execute(f"update devices set {kind}=? where {kind}=?", (to, v))
+        elif op == "delete": c.execute("delete from dicts where kind=? and value=?", (kind, v))
+        else: raise HTTPException(400, "Неизвестная операция")
+    admin_log(u["username"], _ip(req), f"справочник «{DICT_KINDS[kind]}»: {op}", v + (" → " + to if op == "rename" else ""))
+    return {"ok": True}
+
+@app.post("/admin/api/devices/{i}/field")
+async def device_field(i: str, req: Request):
+    """Локация или телефон ПК; новое значение сразу попадает в справочник."""
+    need_perm(req, "edit", i); csrf(req); j = await body_json(req)
+    kind = dict_kind(str(j.get("kind") or "")); v = dict_val(j.get("value"))
+    with db() as c:
+        if not c.execute("select 1 from devices where id=?", (i,)).fetchone(): raise HTTPException(404)
+        dict_add(c, kind, v); c.execute(f"update devices set {kind}=? where id=?", (v, i))
+    return {"ok": True, "value": v}
+
+@app.post("/admin/api/devices-field")
+async def devices_field_bulk(req: Request):
+    """Локация или телефон сразу для выбранных ПК."""
+    u = need_perm(req, "edit"); csrf(req); j = await body_json(req)
+    kind = dict_kind(str(j.get("kind") or "")); v = dict_val(j.get("value"))
+    ids = [str(x) for x in (j.get("ids") or [])][:5000]
+    vis = None if u["is_admin"] else {d["id"] for d in visible_devices(u)}
+    ids = [x for x in ids if vis is None or x in vis]
+    with db() as c:
+        dict_add(c, kind, v)
+        for x in ids: c.execute(f"update devices set {kind}=? where id=?", (v, x))
+    admin_log(u["username"], _ip(req), f"{DICT_KINDS[kind]} для {len(ids)} ПК", v or "(очищено)")
+    return {"ok": True, "n": len(ids)}
+
+# ---------------------------------------------------------------- 1.0.7: отчёты по железу
+# (ключ, заголовок, комплектующее ли — по ним собирают «партии» одинаковых ПК)
+REPORT_FIELDS = [
+    ("hostname", "Компьютер", 0), ("id", "ID RustDesk", 0), ("person", "Пользователь ПК", 0), ("location", "Локация", 0),
+    ("phone", "Телефон", 0), ("groups", "Группы", 0), ("os", "ОС", 0),
+    ("cpu", "Процессор", 1), ("cpu_cores", "Ядра", 1), ("cpu_threads", "Потоки", 1), ("ram", "Оперативная память", 1),
+    ("ram_type", "Тип памяти", 1), ("ram_used", "Планок ОЗУ", 1), ("ram_slots", "Слотов ОЗУ", 1), ("ram_mods", "Планки ОЗУ", 1),
+    ("board", "Материнская плата", 1), ("gpu", "Видеокарта", 1), ("gpu_mem", "Видеопамять", 1),
+    ("disk", "Диски", 1), ("nic", "Сеть", 1), ("bt", "Bluetooth", 1), ("printers", "Принтеры", 0), ("scanners", "Сканеры", 0),
+    ("antivirus", "Антивирус", 0), ("activation", "Активация Windows", 0), ("office", "Office", 0),
+    ("mac", "MAC", 0), ("local_ip", "Локальный IP", 0), ("ext_ip", "Внешний IP", 0), ("logged_user", "Вошедший пользователь", 0),
+    ("version", "RustDesk", 0), ("hw_at", "Железо обновлено", 0), ("last_seen", "Последний раз в сети", 0),
+]
+
+def _names(text):
+    try: lst = json.loads(text or "[]")
+    except ValueError: return ""
+    return "; ".join(sorted({str(a.get("name") or "").strip() for a in lst if isinstance(a, dict) and a.get("name")}, key=str.lower))
+
+def _day(t):
+    try: return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(t))) if int(t or 0) else ""
+    except (TypeError, ValueError): return ""
+
+@app.get("/admin/api/reports")
+def reports(req: Request):
+    """Данные для вкладки «Отчёты»: выбранные столбцы, фильтры и группировка — в браузере."""
+    u = need_perm(req, "reports")
+    dg = dev_groups(); rows = []
+    for r in visible_devices(u):
+        r = dict(r)
+        if r.get("source") == "hbbs": continue   # старые клиенты без установщика — железа нет
+        v = {
+            "hostname": r.get("hostname") or "", "id": r["id"], "person": r.get("person_ad") or r.get("person") or "",
+            "location": r.get("location") or "", "phone": r.get("phone") or "", "groups": ", ".join(dg.get(r["id"], [])),
+            "os": r.get("os") or "", "cpu": r.get("hw_cpu") or r.get("cpu") or "", "cpu_cores": r.get("cpu_cores") or "",
+            "cpu_threads": r.get("cpu_threads") or "", "ram": r.get("hw_ram") or r.get("memory") or "", "ram_type": r.get("ram_type") or "",
+            "ram_used": r.get("ram_used") or "", "ram_slots": r.get("ram_slots") or "", "ram_mods": r.get("ram_mods") or "",
+            "board": r.get("board") or "", "gpu": r.get("gpu") or "", "gpu_mem": r.get("gpu_mem") or "", "disk": r.get("disk") or "",
+            "nic": r.get("nic") or "", "bt": r.get("bt") or "", "printers": _names(r.get("printers")), "scanners": _names(r.get("scanners")),
+            "antivirus": _names(r.get("antivirus")), "activation": r.get("activation") or "", "office": r.get("office") or "",
+            "mac": r.get("mac") or "", "local_ip": r.get("local_ip") or "", "ext_ip": r.get("ext_ip") or "",
+            "logged_user": r.get("logged_user") or "", "version": r.get("version") or "",
+            "hw_at": _day(r.get("hw_at")), "last_seen": _day(r.get("last_seen")),
+        }
+        rows.append(v)
+    rows.sort(key=lambda x: (x["hostname"] or x["id"]).lower())
+    return {"fields": [{"k": k, "t": t, "hw": bool(h)} for k, t, h in REPORT_FIELDS], "rows": rows}
 
 def ensure_group(g):
     if g:
@@ -2673,6 +2916,75 @@ def admin_ad_leave(req: Request):
     with db() as c: c.execute("insert into settings(k, v) values('ad_enabled','0') on conflict(k) do update set v='0'")
     return {"ok": True}
 
+# ---------------------------------------------------------------- уведомления (колокольчик в шапке)
+# События (новые ПК, пользователи AD на одобрение, неудачные задания) — «непрочитанные» после отметки пользователя;
+# аварии (место под базу/копии, копия не делается, хранилище недоступно) — видны, пока не устранены.
+NOTICE_DAYS = 14
+def _disk_free(path):
+    try: st = shutil.disk_usage(path); return st.free, st.total
+    except OSError: return None, None
+
+def notices_for(u):
+    adm = bool(u["is_admin"]); out = []; t = now(); since = t - NOTICE_DAYS * 86400
+    seen = int(setting("notice_seen_" + u["username"], "0") or 0)
+    with db() as c:
+        if adm:
+            for r in c.execute("select id, hostname, os, installed_at from devices where coalesce(source,'')<>'hbbs' and coalesce(installed_at,0)>? order by installed_at desc limit 30", (since,)):
+                out.append({"kind": "dev", "level": "info", "ts": int(r["installed_at"] or 0), "title": "Новый компьютер: " + (r["hostname"] or r["id"]),
+                            "text": f'ID {r["id"]}' + (" · " + r["os"].split(" / ")[0] if r["os"] else ""), "go": "dev", "ref": r["id"]})
+            for r in c.execute("select username, display_name, ts from ad_pending order by ts desc limit 30"):
+                out.append({"kind": "aduser", "level": "warn", "ts": int(r["ts"] or 0), "title": "Пользователь AD ждёт допуска: " + (r["display_name"] or r["username"]),
+                            "text": r["username"], "go": "ad", "ref": r["username"]})
+        q = ("select j.id, j.pkg_name, j.msg, j.finished_at, j.created_by, d.hostname, j.device_id from sw_jobs j left join devices d on d.id=j.device_id "
+             "where j.status='error' and coalesce(j.finished_at,0)>?" + ("" if adm else " and j.created_by=?") + " order by j.finished_at desc limit 30")
+        for r in c.execute(q, (since,) if adm else (since, u["username"])):
+            out.append({"kind": "job", "level": "warn", "ts": int(r["finished_at"] or 0), "title": "Задание не выполнено: " + (r["pkg_name"] or "задание"),
+                        "text": (r["hostname"] or r["device_id"] or "") + (" · " + r["msg"][:120] if r["msg"] else "") + (f' · поставил {r["created_by"]}' if adm and r["created_by"] else ""),
+                        "go": "jobs", "ref": str(r["id"])})
+    if adm:
+        cfg = backup_cfg()
+        free, total = _disk_free(str(D))
+        if free is not None and (free < 2 * 1024**3 or free < total * 0.05):
+            out.append({"kind": "disk", "level": "crit", "ts": t, "title": "Мало места под базу", "text": f"Свободно {free // 1024**2} МБ из {total // 1024**3} ГБ на диске данных панели — база может остановиться", "go": "sBk"})
+        try: idx = json.loads((BACKUP_DIR / ".index.json").read_text())
+        except (OSError, ValueError): idx = {}
+        tot = sum(int(f.get("size") or 0) for f in idx.get("files") or [])
+        lim = cfg["backup_max_mb"] * 1024**2
+        if lim and tot > lim * 0.9:
+            out.append({"kind": "bkfull", "level": "crit", "ts": t, "title": "Копии почти заняли отведённое место", "text": f"{tot // 1024**2} МБ из {cfg['backup_max_mb']} МБ — старые копии будут удаляться раньше срока", "go": "sBk"})
+        if idx.get("free") is not None and int(idx.get("free") or 0) < 1024**3:
+            out.append({"kind": "bkdisk", "level": "crit", "ts": t, "title": "Мало места в каталоге копий", "text": f"Свободно {int(idx['free']) // 1024**2} МБ в {idx.get('dir') or cfg['backup_dir']}", "go": "sBk"})
+        try: st = json.loads((BACKUP_DIR / ".status").read_text())
+        except (OSError, ValueError): st = None
+        if st and not st.get("ok"):
+            out.append({"kind": "bkfail", "level": "crit", "ts": int(st.get("ts") or t), "title": "Резервная копия не создана", "text": st.get("error") or "ошибка службы копирования", "go": "sBk"})
+        elif st and int(st.get("ts") or 0) < t - (2 * cfg["backup_every_h"] + 1) * 3600:
+            out.append({"kind": "bkold", "level": "crit", "ts": int(st.get("ts") or 0), "title": "Копии давно не делались", "text": "Последняя — " + time.strftime("%d.%m %H:%M", time.localtime(int(st.get("ts") or 0))) + ". Проверьте службу rds-pg-backup на сервере", "go": "sBk"})
+        if st and st.get("warn"):
+            out.append({"kind": "bkwarn", "level": "warn", "ts": int(st.get("ts") or t), "title": "Предупреждение службы копий", "text": str(st["warn"])[:200], "go": "sBk"})
+        try: vst = json.loads((VAULT_HOST_DIR / "status.json").read_text())
+        except (OSError, ValueError): vst = {}
+        with db() as c: vaults = c.execute("select id, name, host from vaults").fetchall()
+        for v in vaults:
+            x = vst.get(str(v["id"])) or {}
+            if x.get("ok") is False or (x and int(x.get("checked") or 0) < t - (2 * cfg["backup_every_h"] + 1) * 3600):
+                out.append({"kind": "vault", "level": "crit", "ts": int(x.get("checked") or t), "title": "Хранилище копий недоступно: " + (v["name"] or v["host"]),
+                            "text": (x.get("error") or "давно не было связи")[:200], "go": "sBk", "ref": str(v["id"])})
+    rank = {"crit": 0, "warn": 1, "info": 2}
+    out.sort(key=lambda n: (rank[n["level"]], -n["ts"]))
+    for n in out: n["unread"] = n["level"] == "crit" or n["ts"] > seen
+    return {"notices": out[:60], "unread": sum(n["unread"] for n in out), "crit": sum(n["level"] == "crit" for n in out), "seen": seen}
+
+@app.get("/admin/api/notices")
+def notices_get(req: Request):
+    return notices_for(panel_user(req))
+
+@app.post("/admin/api/notices/seen")
+def notices_seen(req: Request):
+    u = panel_user(req); csrf(req)
+    with db() as c: c.execute("insert into settings(k, v) values(?, ?) on conflict(k) do update set v=excluded.v", ("notice_seen_" + u["username"], str(now())))
+    return {"ok": True}
+
 @app.get("/admin/api/me")
 def admin_me(req: Request):
     u = panel_user(req); p = perms(u)
@@ -2738,7 +3050,7 @@ def _settings_out():
             "pwr_reboot_delay": pc["reboot_delay"], "pwr_message": pc["message"], "pwr_default_message": PWR_DEF_MSG,
             "agent_key_strict": agent_strict(), "agents_unbound": _agents_unbound(),
             "admin_2fa_required": setting("admin_2fa_required", "0") == "1", "ad_approval": setting("ad_approval", "0") == "1",
-            "job_timeout_min": job_tmo(), "invite_len": invite_len(), "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
+            "job_timeout_min": job_tmo(), **{k: time_cfg(k) for k in TIME_KEYS}, "invite_len": invite_len(), "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
 
 # ---------------------------------------------------------------- резервные копии базы (делает служба rds-pg-backup на хосте, настройки — здесь)
 BACKUP_DIR = Path("/data/backup")
@@ -2956,6 +3268,12 @@ async def admin_settings_set(req: Request):
         if v != invite_len():   # новая длина — все коды заменяются (выдаются заново при открытии «Приглашения»)
             upd["invite_len"] = str(v)
             with db() as c: c.execute("update groups set invite=''")
+    for k, (_, lo, hi, _, msg) in TIME_KEYS.items():
+        if k in j:
+            try: v = int(j.get(k))
+            except (TypeError, ValueError): raise HTTPException(400, msg)
+            if not lo <= v <= hi: raise HTTPException(400, msg)
+            upd[k] = str(v)
     if "job_timeout_min" in j:
         try: v = int(j.get("job_timeout_min"))
         except (TypeError, ValueError): raise HTTPException(400, "Тайм-аут — целое число минут")
@@ -3248,6 +3566,9 @@ async def rds_jobresult(req: Request):
         c.execute("update sw_jobs set status=?, msg=?, finished_at=? where id=? and device_id=? and status='running'",
                   ("ok" if ok else "error", msg, now(), jid, i))
         if not ok: c.execute("update sw_jobs set sw_before=null where id=?", (jid,))
+        jr = c.execute("select action from sw_jobs where id=? and device_id=?", (jid, i)).fetchone()
+        if jr and jr["action"] == "plugin":   # плагин поменял состояние ПК — попросить агента сразу собрать данные
+            c.execute("update devices set cmd='hw', cmd_at=? where id=? and coalesce(cmd,'')=''", (str(now()), i))
     print(f"[sw] {i} задание {jid}: {'ok' if ok else 'ошибка'} {msg[:120]}", flush=True)
     return {"ok": True}
 
@@ -3399,7 +3720,7 @@ async def admin_jobs_clear(req: Request):
 @app.post("/admin/api/devices/{i}/refresh")
 def device_refresh(i: str, req: Request):
     """Кнопка «Обновить данные» в Hardware — то же, что команда iex …/hw.ps1 на самом ПК, но через агента."""
-    need_perm(req, "hw", i); csrf(req)
+    need_perm(req, "refresh", i); csrf(req)
     with db() as c:
         r = c.execute("select cmd, agent_at from devices where id=?", (i,)).fetchone()
         if not r: raise HTTPException(404)
@@ -3426,12 +3747,191 @@ async def api_audit(kind: str, req: Request):
 @app.put("/api/audit/{kind}")
 async def api_audit_put(kind: str, req: Request): return await api_audit(kind, req)
 
+@app.get("/admin/api/my/invites")
+def my_invites(req: Request):
+    """Приглашения в свои группы (право «invite»; администратор — во все группы)."""
+    u = need_perm(req, "invite")
+    with db() as c: gs = [r[0] for r in c.execute("select name from groups order by name")] if u["is_admin"] else user_groups(c, u["username"])
+    return {"invites": [group_invite(g, False) for g in gs]}
+
+@app.post("/admin/api/my/invites/{name}")
+def my_invite_new(name: str, req: Request):
+    u = need_perm(req, "invite"); csrf(req)
+    if not u["is_admin"]:
+        with db() as c:
+            if name not in user_groups(c, u["username"]): raise HTTPException(403, "Это не ваша группа")
+    admin_log(u["username"], _ip(req), "новый код приглашения", name)
+    return group_invite(name, True)
+
+@app.get("/admin/api/devices/with-software")
+def devices_with_software(req: Request, q: str = ""):
+    """Фильтр «Есть ПО»: ID видимых ПК, в списке программ которых есть q (без учёта регистра)."""
+    u = need_perm(req, "hw"); q = clip(q, 80).strip().lower()
+    if len(q) < 2: return {"ids": []}
+    vis = {d["id"] for d in visible_devices(u)}
+    with db() as c:
+        ids = [r[0] for r in c.execute("select id from devices where lower(coalesce(software,'')) like ?", ("%" + q.replace("%", "").replace("_", "") + "%",))]
+    return {"ids": [i for i in ids if i in vis]}
+
+# ---------------------------------------------------------------- плагины-действия
+# Плагин = app/plugins/<id>.json: название, своё право «plugin:<id>», действия со сценариями для windows / linux / mac.
+# Выполняется заданием агента (тот же путь, что скрипт из каталога ПО: Windows — PowerShell, Linux/macOS — sh, от SYSTEM/root),
+# поэтому агенты на ПК обновлять не нужно. После действия — сбор данных (refresh), чтобы в карточке ПК было новое состояние.
+PLUGIN_DIR = Path(__file__).parent / "plugins"   # встроенные (в образе)
+PLUGIN_UDIR = D / "plugins"                     # загруженные администратором (Настройки → Плагины)
+PLUGINS = {}       # включённые — их видят пользователи и можно запускать
+PLUGINS_ALL = {}   # все: id → (плагин, источник builtin|upload, файл)
+PLUGIN_MAX = 256 * 1024
+
+def plugin_check(p):
+    """Проверка формата плагина → текст ошибки или ''."""
+    if not isinstance(p, dict): return "ожидается объект JSON"
+    if not re.fullmatch(r"[a-z0-9_-]{2,30}", str(p.get("id", ""))): return "id: 2–30 символов a-z, 0-9, _ и -"
+    if not str(p.get("title", "")).strip(): return "нет title"
+    acts = p.get("actions")
+    if not isinstance(acts, list) or not acts or len(acts) > 20: return "actions: от 1 до 20 действий"
+    for a in acts:
+        if not isinstance(a, dict) or not re.fullmatch(r"[a-z0-9_-]{1,30}", str(a.get("id", ""))): return "у действия нет корректного id"
+        if not str(a.get("title", "")).strip(): return f"у действия {a.get('id')} нет title"
+        sc = [k for k in ("windows", "linux", "mac") if a.get(k)]
+        if not sc: return f"у действия {a.get('id')} нет сценария ни для одной ОС (windows / linux / mac)"
+        if any(not isinstance(a[k], str) or len(a[k]) > 100000 for k in sc): return f"сценарий действия {a.get('id')}: строка до 100 КБ"
+    return ""
+
+def plugins_load():
+    PLUGINS.clear(); PLUGINS_ALL.clear()
+    for k in [k for k in PERM_KEYS if k.startswith("plugin:")]: PERM_KEYS.pop(k)
+    for src, d in (("builtin", PLUGIN_DIR), ("upload", PLUGIN_UDIR)):
+        for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+            try:
+                p = json.loads(f.read_text(encoding="utf-8"))
+                err = plugin_check(p)
+                if err: print(f"[plugin] {f.name}: {err}", flush=True); continue
+                if p["id"] in PLUGINS_ALL: print(f"[plugin] {f.name}: id {p['id']} уже занят", flush=True); continue
+                PLUGINS_ALL[p["id"]] = (p, src, f)
+            except Exception as e:
+                print(f"[plugin] {f.name}: {e}", flush=True)
+    for pid, (p, src, f) in PLUGINS_ALL.items():
+        if setting("plugin_off_" + pid, "1" if src == "upload" else "0") == "1": continue   # загруженный — выключен, пока не включат
+        PLUGINS[pid] = p
+        PERM_KEYS["plugin:" + pid] = p.get("perm") or ("Плагин «" + p.get("title", pid) + "»")
+plugins_load()
+
+# ---- управление плагинами (Настройки → Плагины): только администратор, загрузка/включение/удаление — с подтверждением 2FA
+def _plugin_row(pid):
+    p, src, f = PLUGINS_ALL[pid]; raw = f.read_bytes()
+    return {"id": pid, "title": p.get("title", pid), "desc": p.get("desc", ""), "perm": p.get("perm") or "", "source": src, "enabled": pid in PLUGINS,
+            "version": str(p.get("version", "")), "author": str(p.get("author", "")), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
+            "updated_at": int(f.stat().st_mtime), "origin": setting("plugin_origin_" + pid, ""),
+            "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)]} for a in p.get("actions", [])]}
+
+@app.get("/admin/api/plugins/all")
+def plugins_all(req: Request):
+    admin_only(req); return {"plugins": [_plugin_row(pid) for pid in sorted(PLUGINS_ALL)]}
+
+@app.get("/admin/api/plugins/{pid}/source")
+def plugin_source(pid: str, req: Request):
+    admin_only(req)
+    if pid not in PLUGINS_ALL: raise HTTPException(404)
+    return PlainTextResponse(PLUGINS_ALL[pid][2].read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+@app.post("/admin/api/plugins/upload")
+async def plugin_upload(req: Request):
+    """Загрузить плагин: текст файла (json_text) или ссылка (url, https). Новый плагин выключен — включает администратор."""
+    admin_only(req); csrf(req); stepup(req, "загрузка плагина"); j = await body_json(req); me = session_user(req)
+    url = str(j.get("url") or "").strip(); origin = "файл"
+    if url:
+        if not re.match(r"^https://[^\s]+$", url): raise HTTPException(400, "Ссылка должна начинаться с https://")
+        try:
+            rq = urllib.request.Request(url, headers={"User-Agent": "RDS-panel"})
+            with urllib.request.urlopen(rq, timeout=20) as r: data = r.read(PLUGIN_MAX + 1)
+        except Exception as e: raise HTTPException(400, f"Не удалось скачать: {type(e).__name__}")
+        origin = url
+    else:
+        data = str(j.get("json_text") or "").encode("utf-8")
+    if len(data) > PLUGIN_MAX: raise HTTPException(400, "Файл плагина больше 256 КБ")
+    try: p = json.loads(data.decode("utf-8-sig"))
+    except Exception: raise HTTPException(400, "Это не JSON")
+    err = plugin_check(p)
+    if err: raise HTTPException(400, "Плагин не подходит: " + err)
+    pid = p["id"]
+    if pid in PLUGINS_ALL and PLUGINS_ALL[pid][1] == "builtin": raise HTTPException(400, f"id «{pid}» занят встроенным плагином")
+    upd = pid in PLUGINS_ALL
+    PLUGIN_UDIR.mkdir(parents=True, exist_ok=True)
+    f = PLUGIN_UDIR / f"{pid}.json"; tmp = f.with_suffix(".tmp"); tmp.write_bytes(data); tmp.replace(f)
+    with db() as c:
+        c.execute("insert into settings(k, v) values(?, '1') on conflict(k) do update set v='1'", ("plugin_off_" + pid,))   # и после обновления — выключен до проверки
+        c.execute("insert into settings(k, v) values(?, ?) on conflict(k) do update set v=excluded.v", ("plugin_origin_" + pid, clip(origin, 300)))
+    plugins_load()
+    admin_log(me["username"], _ip(req), ("обновлён" if upd else "загружен") + " плагин (выключен)", f"{pid} · {origin[:200]} · sha256 {hashlib.sha256(data).hexdigest()[:16]}")
+    return {"ok": True, "plugin": _plugin_row(pid), "updated": upd}
+
+@app.post("/admin/api/plugins/{pid}/state")
+async def plugin_state(pid: str, req: Request):
+    admin_only(req); csrf(req); j = await body_json(req); on = bool(j.get("enabled"))
+    if pid not in PLUGINS_ALL: raise HTTPException(404)
+    if on: stepup(req, "включение плагина")
+    with db() as c: c.execute("insert into settings(k, v) values(?, ?) on conflict(k) do update set v=excluded.v", ("plugin_off_" + pid, "0" if on else "1"))
+    plugins_load(); admin_log(session_user(req)["username"], _ip(req), "плагин " + ("включён" if on else "выключен"), pid)
+    return {"ok": True, "plugin": _plugin_row(pid)}
+
+@app.delete("/admin/api/plugins/{pid}")
+def plugin_delete(pid: str, req: Request):
+    admin_only(req); csrf(req); stepup(req, "удаление плагина")
+    if pid not in PLUGINS_ALL: raise HTTPException(404)
+    if PLUGINS_ALL[pid][1] != "upload": raise HTTPException(400, "Встроенный плагин удалить нельзя — его можно выключить")
+    PLUGINS_ALL[pid][2].unlink(missing_ok=True)
+    with db() as c:
+        c.execute("delete from settings where k in (?, ?)", ("plugin_off_" + pid, "plugin_origin_" + pid))
+        c.execute("update sw_jobs set status='canceled', msg='плагин удалён', finished_at=? where status='queued' and action='plugin' and spec like ?", (now(), f'%"plugin": "{pid}/%'))
+    plugins_load(); admin_log(session_user(req)["username"], _ip(req), "плагин удалён", pid)
+    return {"ok": True}
+
+@app.get("/admin/api/plugins")
+def plugins_list(req: Request):
+    u = panel_user(req); pm = perms(u)
+    return {"plugins": [{"id": p["id"], "title": p.get("title", p["id"]), "desc": p.get("desc", ""), "field": p.get("field", ""),
+                         "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "confirm": a.get("confirm", ""), "danger": bool(a.get("danger")),
+                                      "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)]} for a in p.get("actions", [])]}
+                        for p in PLUGINS.values() if u["is_admin"] or pm.get("plugin:" + p["id"])]}
+
+@app.post("/admin/api/plugins/{pid}/{aid}")
+async def plugin_run(pid: str, aid: str, req: Request):
+    p = PLUGINS.get(pid)
+    if not p: raise HTTPException(404)
+    a = next((x for x in p.get("actions", []) if x.get("id") == aid), None)
+    if not a: raise HTTPException(404)
+    u = need_perm(req, "plugin:" + pid); csrf(req); j = await body_json(req)
+    ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:2000]
+    vis = {d["id"]: d for d in visible_devices(u)}
+    made, skipped = 0, []
+    with db() as c:
+        for i in ids:
+            d = vis.get(i)
+            if not d: continue
+            plat = {"windows": "windows", "mac": "mac"}.get(dev_platform(d["os"]), "linux") if d["os"] else ""
+            src = a.get(plat) if plat else ""
+            if not src: skipped.append(d["hostname"] or i); continue
+            spec = {"kind": "ps1" if plat == "windows" else "script", "action": "install", "src": src, "args": "", "ukind": "", "uargs": "",
+                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}', "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}"}
+            c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,?,?,?,?,?)",
+                      (i, None, spec["name"], "plugin", "queued", secrets_token(16), json.dumps(spec, ensure_ascii=False), u["username"], now()))
+            made += 1
+    admin_log(u["username"], _ip(req), f"плагин {pid}: {aid}", f"{made} ПК")
+    return {"ok": True, "queued": made, "skipped": skipped}
+
 @app.get("/admin/api/audit")
 def admin_audit(req: Request):
-    admin_only(req)
+    """Журнал подключений RustDesk. Администратор — всё; право «log» — только по своим ПК."""
+    u = need_perm(req, "log")
     with db() as c:
-        rows = [dict(r) for r in c.execute("select ts, kind, id, peer_id, peer_name, ip, action from audit order by ts desc limit 300")]
-    return {"events": rows}
+        rows = [dict(r) for r in c.execute("select ts, kind, id, peer_id, peer_name, ip, action from audit order by ts desc limit 2000")]
+    if not u["is_admin"]:
+        vis = {d["id"] for d in visible_devices(u)}
+        rows = [r for r in rows if str(r.get("id") or "") in vis or str(r.get("peer_id") or "") in vis]
+    names = {d["id"]: d["hostname"] or "" for d in visible_devices(u)}
+    for r in rows[:500]: r["hostname"] = names.get(str(r.get("id") or ""), "") or names.get(str(r.get("peer_id") or ""), "")
+    return {"events": rows[:500]}
 
 
 # ---------------------------------------------------------------- личный установщик администратора (клиент сразу в аккаунте)
@@ -3486,8 +3986,10 @@ async def device_fav(i: str, req: Request):
 @app.post("/admin/api/devices/delete")
 async def devices_bulk_delete(req: Request):
     """Удалить выбранные устройства из панели (и старые записи из базы hbbs). RustDesk на самих ПК не трогается."""
-    admin_only(req); csrf(req); stepup(req, "удаление ПК (несколько)"); j = await body_json(req)
+    u = need_perm(req, "delete"); csrf(req); stepup(req, "удаление ПК (несколько)"); j = await body_json(req)
     ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:5000]
+    if not u["is_admin"]:
+        vis = {d["id"] for d in visible_devices(u)}; ids = [i for i in ids if i in vis]
     n_panel = n_hbbs = 0
     with db() as c:
         for i in ids:

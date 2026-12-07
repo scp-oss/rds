@@ -1,0 +1,25 @@
+{
+ "id": "bluetooth",
+ "title": "Bluetooth",
+ "perm": "Плагин «Bluetooth»: включать и выключать адаптер",
+ "desc": "Выключает Bluetooth-адаптер как устройство (Windows — в диспетчере устройств, Linux — rfkill + драйвер btusb, macOS — питание контроллера). Действует после перезагрузки, пока не включите обратно.",
+ "field": "bt",
+ "actions": [
+  {
+   "id": "off",
+   "title": "Выключить Bluetooth",
+   "danger": true,
+   "confirm": "Выключить Bluetooth-адаптер? Беспроводные мыши, клавиатуры и гарнитуры перестанут работать.",
+   "windows": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue)) { Write-Output 'Нужна Windows 8 / Server 2012 или новее'; exit 2 }\n# адаптер — устройства класса Bluetooth на шине (USB/PCI/ACPI/SDIO/UART); BTHENUM/BTHLE — службы и сопряжённые устройства, их не трогаем\n$d = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI|SDIO|UART)\\\\' })\nif ($d.Count -eq 0) { Write-Output 'Bluetooth-адаптер не найден'; exit 3 }\nforeach ($x in $d) { Disable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false }\nWrite-Output ('Отключён: ' + (($d | ForEach-Object { $_.FriendlyName }) -join ', '))\nexit 0\n",
+   "linux": "#!/bin/sh\n# Bluetooth как устройство: блокировка rfkill, служба остановлена, драйвер btusb не загружается до включения обратно\nif ! ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && ! (command -v rfkill >/dev/null 2>&1 && rfkill list bluetooth 2>/dev/null | grep -q .); then\n  echo \"Bluetooth-адаптер не найден\"; exit 3\nfi\ncommand -v rfkill >/dev/null 2>&1 && rfkill block bluetooth\nsystemctl disable --now bluetooth >/dev/null 2>&1 || service bluetooth stop >/dev/null 2>&1\necho \"install btusb /bin/true\" > /etc/modprobe.d/rds-bluetooth-off.conf\nmodprobe -r btusb >/dev/null 2>&1\necho \"Bluetooth отключён\"\nexit 0\n",
+   "mac": "#!/bin/sh\n# надёжно — с утилитой blueutil (brew install blueutil); без неё — флаг контроллера (на новых macOS может не сработать)\nif command -v blueutil >/dev/null 2>&1; then blueutil -p 0; else\n  defaults write /Library/Preferences/com.apple.Bluetooth ControllerPowerState -int 0 && killall -HUP bluetoothd >/dev/null 2>&1\nfi\necho \"Bluetooth отключён\"\nexit 0\n"
+  },
+  {
+   "id": "on",
+   "title": "Включить Bluetooth",
+   "windows": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue)) { Write-Output 'Нужна Windows 8 / Server 2012 или новее'; exit 2 }\n# адаптер — устройства класса Bluetooth на шине (USB/PCI/ACPI/SDIO/UART); BTHENUM/BTHLE — службы и сопряжённые устройства, их не трогаем\n$d = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^(USB|PCI|ACPI|SDIO|UART)\\\\' })\nif ($d.Count -eq 0) { Write-Output 'Bluetooth-адаптер не найден'; exit 3 }\nforeach ($x in $d) { Enable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false }\nWrite-Output ('Включён: ' + (($d | ForEach-Object { $_.FriendlyName }) -join ', '))\nexit 0\n",
+   "linux": "#!/bin/sh\nrm -f /etc/modprobe.d/rds-bluetooth-off.conf\nmodprobe btusb >/dev/null 2>&1\ncommand -v rfkill >/dev/null 2>&1 && rfkill unblock bluetooth\nsystemctl enable --now bluetooth >/dev/null 2>&1 || service bluetooth start >/dev/null 2>&1\necho \"Bluetooth включён\"\nexit 0\n",
+   "mac": "#!/bin/sh\n# надёжно — с утилитой blueutil (brew install blueutil); без неё — флаг контроллера (на новых macOS может не сработать)\nif command -v blueutil >/dev/null 2>&1; then blueutil -p 1; else\n  defaults write /Library/Preferences/com.apple.Bluetooth ControllerPowerState -int 1 && killall -HUP bluetoothd >/dev/null 2>&1\nfi\necho \"Bluetooth включён\"\nexit 0\n"
+  }
+ ]
+}

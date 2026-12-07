@@ -5,6 +5,9 @@ API='__API__'; CFG='__CFG__'; TOKEN='__TOKEN__'; MASTER=__MASTER__; GROUP_B64='_
 RD=/usr/bin/rustdesk
 [ -x "$RD" ] || RD=$(command -v rustdesk)
 systemctl start rustdesk 2>/dev/null || true
+# служба запускает процесс RustDesk в графическом сеансе (экран входа или пользователь) — после этого ID может смениться;
+# ждём этот процесс (на сервере без графики — просто до таймаута)
+for i in $(seq 1 20); do pgrep -f "rustdesk --server" >/dev/null 2>&1 && break; sleep 2; done
 ID=""
 for i in $(seq 1 30); do ID=$("$RD" --get-id 2>/dev/null | tr -dc 0-9); [ -n "$ID" ] && break; sleep 2; done
 RH='__RDS__'
@@ -20,6 +23,8 @@ if [ "$MASTER" = 1 ]; then
 else
   setopt verification-method use-temporary-password || true
 fi
+# ID — только когда два чтения подряд совпали (RustDesk мог сменить его после старта сеанса)
+for i in $(seq 1 10); do A=$("$RD" --get-id 2>/dev/null | tr -dc 0-9); sleep 3; B=$("$RD" --get-id 2>/dev/null | tr -dc 0-9); [ -n "$B" ] && ID=$B; [ -n "$A" ] && [ "$A" = "$B" ] && break; done
 [ -n "$ID" ] || ID=$("$RD" --get-id 2>/dev/null | tr -dc 0-9)
 U=$(logname 2>/dev/null || echo "${SUDO_USER:-}")
 H=$(hostname 2>/dev/null | sed 's/["\\]//g')
@@ -33,7 +38,7 @@ command -v ethtool >/dev/null 2>&1 && [ -n "$DEV" ] && ethtool -s "$DEV" wol g >
 EIP=""; BASE='__BASE__'
 if command -v curl >/dev/null 2>&1; then EIP=$(curl -fsS -m 10 "$BASE/whoami" 2>/dev/null); elif command -v wget >/dev/null 2>&1; then EIP=$(wget -qO- -T 10 "$BASE/whoami" 2>/dev/null); fi
 EIP=$(printf '%s' "$EIP" | tr -dc '0-9a-fA-F.:')
-AK=$(tr -dc 'A-Za-z0-9_-' < /usr/local/lib/rustdesk-neth/agent.key 2>/dev/null | cut -c1-100)   # переустановка: ключ агента этого ПК
+AK=$(tr -dc 'A-Za-z0-9_-' 2>/dev/null < /usr/local/lib/rustdesk-neth/agent.key | cut -c1-100)   # переустановка: ключ агента этого ПК
 J=$(printf '{"token":"%s","group_b64":"%s","akey":"%s","id":"%s","hostname":"%s","username":"%s","os":"linux","master":%s,"password":"%s","local_ip":"%s","ext_ip":"%s","mac":"%s","want_master":%s}' "$TOKEN" "$GROUP_B64" "$AK" "$ID" "$H" "$U" "$M" "$PW" "$LIP" "$EIP" "$MAC" "$([ "$MASTER" = 1 ] && echo true || echo false)")
 OK=0
 if command -v curl >/dev/null 2>&1; then
