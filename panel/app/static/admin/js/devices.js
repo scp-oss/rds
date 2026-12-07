@@ -55,10 +55,9 @@ $('#colPick').onclick=e=>{const old=document.getElementById('colPop');if(old){ol
  p.querySelector('#colAll').onclick=()=>{HIDE=[];p.querySelectorAll('input[data-hk]').forEach(i=>i.checked=true);save()};
  const out=ev=>{if(!p.contains(ev.target)&&ev.target!==e.target){p.remove();document.removeEventListener('mousedown',out,true)}};setTimeout(()=>document.addEventListener('mousedown',out,true),0)};
 function drawHead(){$('#thr').innerHTML=(SELOK()?'<th class="ck"><input type="checkbox" id="selAll" title="Выбрать все (с учётом поиска)"></th>':'')+
- visCols().map(c=>`<th draggable="true" data-k="${c.k}"${c.s?` data-sort="${c.s}"`:''} title="Перетащите, чтобы поменять столбцы местами${c.s?' · клик — сортировка':''}">${c.t}${`<input type="checkbox" class="hcol" checked data-hk="${c.k}" title="Снять — скрыть столбец «${c.t}» (вернуть: «Столбцы ▾»)">`}</th>`).join('');
+ visCols().map(c=>`<th draggable="true" data-k="${c.k}"${c.s?` data-sort="${c.s}"`:''} title="Перетащите, чтобы поменять столбцы местами${c.s?' · клик — сортировка':''}">${c.t}</th>`).join('');
  sortHdr();const sa=$('#selAll');if(sa)sa.onchange=e=>{SHOWN.forEach(i=>e.target.checked?SEL.add(i):SEL.delete(i));draw()}}
-$('#thr').addEventListener('click',e=>{if(e.target.classList.contains('hcol')){e.stopPropagation();const k=e.target.dataset.hk;HIDE=[...new Set([...HIDE,k])];try{localStorage.setItem('rds_hidecols',JSON.stringify(HIDE))}catch(_){}drawHead();draw();return}
- const t=e.target.closest('th[data-sort]');if(!t)return;const k=t.dataset.sort;
+$('#thr').addEventListener('click',e=>{const t=e.target.closest('th[data-sort]');if(!t)return;const k=t.dataset.sort;
  if(k=='os'){osPop(t);return}
  if(SORT.k!=k)SORT={k,d:1};else if(SORT.d==1)SORT.d=-1;else SORT={k:'',d:1};
  try{localStorage.setItem('rds_sort',JSON.stringify(SORT))}catch(_){};sortHdr();draw()});
