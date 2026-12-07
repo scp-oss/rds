@@ -5,6 +5,7 @@ from fastapi import Request
 from fastapi import APIRouter
 from rds.panel_auth import need_perm
 from rds.groups import dev_groups, visible_devices
+from rds.hardware import cpu_name
 
 router = APIRouter()
 
@@ -42,7 +43,7 @@ def reports(req: Request):
         v = {
             "hostname": r.get("hostname") or "", "id": r["id"], "person": r.get("person_ad") or r.get("person") or "",
             "location": r.get("location") or "", "phone": r.get("phone") or "", "groups": ", ".join(dg.get(r["id"], [])),
-            "os": r.get("os") or "", "cpu": r.get("hw_cpu") or r.get("cpu") or "", "cpu_cores": r.get("cpu_cores") or "",
+            "os": r.get("os") or "", "cpu": cpu_name(r.get("hw_cpu") or r.get("cpu")), "cpu_cores": r.get("cpu_cores") or "",
             "cpu_threads": r.get("cpu_threads") or "", "ram": r.get("hw_ram") or r.get("memory") or "", "ram_type": r.get("ram_type") or "",
             "ram_used": r.get("ram_used") or "", "ram_slots": r.get("ram_slots") or "", "ram_mods": r.get("ram_mods") or "",
             "board": r.get("board") or "", "gpu": r.get("gpu") or "", "gpu_mem": r.get("gpu_mem") or "", "disk": r.get("disk") or "",

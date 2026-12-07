@@ -162,6 +162,12 @@ def short_board(vendor, name):
 def _ru_plural(n, one, few, many):
     n = abs(int(n)); return one if n % 10 == 1 and n % 100 != 11 else few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
+# RustDesk сам присылает процессор как «<модель>, 2.9GHz, 2/2 cores» — хвост с частотой и ядрами убираем,
+# чтобы та же модель из опроса железа и из RustDesk не выглядела как два разных процессора
+_RD_CPU_TAIL = re.compile(r"(,\s*[\d.]+\s*[GM]Hz)?,\s*\d+\s*/\s*\d+\s*cores?\s*$", re.I)
+def cpu_name(s):
+    return _RD_CPU_TAIL.sub("", (s or "").strip()).strip()
+
 def cpu_line(cpu, cores, threads):
     """«Intel(R) Core(TM) i5-7600K CPU @ 3.80GHz» + 4/4 → «… · 4 ядра / 4 потока»."""
     out = cpu or ""
@@ -349,7 +355,7 @@ def device_hw(i: str, req: Request):
     lip = d.get("last_ip") or ""
     return {"id": i, "isp": isp_name(d.get("ext_ip") or ("" if is_private(lip) else lip)) if isp_on() else "",
             "hostname": d.get("hostname") or "", "os": d.get("os") or "",
-            "cpu": cpu_line(d.get("hw_cpu") or d.get("cpu") or "", d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram_slots": d.get("ram_slots") or "", "ram_used": d.get("ram_used") or "", "ram_mods": d.get("ram_mods") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
+            "cpu": cpu_line(cpu_name(d.get("hw_cpu") or d.get("cpu")), d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram_slots": d.get("ram_slots") or "", "ram_used": d.get("ram_used") or "", "ram_mods": d.get("ram_mods") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
             "disk": d.get("disk") or "", "nic": short_nic_line(d.get("nic") or ""), "mac": d.get("mac") or "", "local_ip": d.get("local_ip") or "",
             "ext_ip": d.get("ext_ip") or "", "users": d.get("pc_users") or "", "logged_user": d.get("logged_user") or "",
             "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"] or perms(u).get("keys")), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
