@@ -95,6 +95,30 @@ docker compose start panel && rm /tmp/rds.sql
 - `data/id_ed25519` — закрытый ключ сервера: при переезде переносите его, тогда клиенты переподключатся сами.
 - Сообщить об уязвимости: через GitHub Security Advisories этого репозитория.
 
+
+## Устройство панели (для разработчиков)
+
+Панель — FastAPI-приложение в `panel/app`, точка входа `main.py` (`uvicorn main:app`).
+
+**Сервер — пакет `rds/`, модуль на тему.** Список и порядок — `MODULES` в `main.py`:
+`config` (настройки из `.env`), `db` (PostgreSQL, схема), `util`, `security` (сессии, Redis, TOTP, CSRF, заголовки, само `app`),
+`users`, `ad`, `builder` (сборка установщиков), `settings`, `panel_auth` (права и вход), `roles`, `kerberos`, `twofa`,
+`rd_account`, `client_api` (API клиента RustDesk), `netinfo`, `hardware`, `groups`, `agent` (агент на ПК), `invite`,
+`client_page` (страница клиентов), `devices`, `admin_users`, `api_tokens`, `ad_admin`, `dicts`, `reports`, `notify`,
+`backups`, `software`, `conn_log`, `plugins`, `own_installer`.
+
+Загрузка в три шага:
+1. модули импортируются по порядку `MODULES`; наверху модуль берёт имена только у **более ранних**;
+2. имена из **более поздних** модулей (нужны лишь при вызове функций) подтягивает функция `_link()` в конце модуля — `main.py` вызывает её, когда загружено всё (так нет круговых импортов);
+3. маршруты (`router` модуля) подключаются в порядке `MODULES`, затем стартуют фоновые потоки (`start_background()`).
+
+Новый маршрут — в модуль своей темы через `@router.get/post(...)`. Если пути пересекаются (`/x/{id}` и `/x/list`), FastAPI берёт первый подходящий — следите за порядком модулей.
+
+**Админка** — `templates/admin.html` (разметка), стили `static/admin/admin.css`, скрипты `static/admin/js/*.js`
+(отдаются по `/assets/…` только на адресе админки). Скрипты обычные, с общей областью видимости, подключаются по порядку:
+`core` (помощники) → разделы (`devices`, `devcard`, `groups`, `software`, `dicts`, `reports`, `notify`, `settings`, `nav`) → `boot` (запуск страницы).
+Код, который выполняется сразу при загрузке файла, может вызывать только то, что объявлено в нём самом или в более ранних файлах; всё остальное — внутри обработчиков и функций.
+
 ## Лицензия
 
 [AGPL-3.0](LICENSE) — как у [rustdesk-server](https://github.com/rustdesk/rustdesk-server), на который накладывается патч `hbbs-kx`.

@@ -1,0 +1,125 @@
+"""RDS-панель: PostgreSQL: пул соединений, схема, миграции."""
+import functools
+import re
+from psycopg_pool import ConnectionPool
+from rds.config import E
+
+
+# PostgreSQL (PG_DSN) — единственная база панели (с 2026-11-17; SQLite убран). Своя SQLite у hbbs (HBBS_DB) — только чтение.
+# Запросы в коде написаны в диалекте SQLite («?», «insert or ignore»); для PostgreSQL их переводит _pg().
+PG_DSN = E("PG_DSN", "")
+
+class Row(tuple):
+    """Строка результата: r[0] и r["колонка"], dict(r) — как sqlite3.Row."""
+    def __new__(cls, values, idx):
+        r = tuple.__new__(cls, values); r._i = idx; return r
+    def __getitem__(self, k): return tuple.__getitem__(self, self._i[k] if isinstance(k, str) else k)
+    def keys(self): return list(self._i)
+
+if not PG_DSN: raise SystemExit("PG_DSN не задан: панели нужна база PostgreSQL (см. docker-compose.yml, rds-postgres)")
+
+def _row_factory(cur):
+    idx = {d.name: n for n, d in enumerate(cur.description or [])}
+    return lambda values: Row(values, idx)
+
+POOL = ConnectionPool(PG_DSN, min_size=1, max_size=12, timeout=20, kwargs={"row_factory": _row_factory}, open=True)
+_INS_IGNORE = re.compile(r"\binsert\s+or\s+ignore\s+into\b", re.I)
+
+@functools.lru_cache(maxsize=1024)
+def _pg(q):
+    ign = bool(_INS_IGNORE.search(q)); q = _INS_IGNORE.sub("insert into", q)
+    q = q.replace("%", "%%").replace("?", "%s")
+    return q + (" on conflict do nothing" if ign else "")
+
+class _PgConn:
+    """with db() as c: c.execute(...) — одна транзакция, commit при выходе, rollback при ошибке."""
+    def __init__(self): self._cm = POOL.connection()
+    def __enter__(self): self.c = self._cm.__enter__(); return self
+    def __exit__(self, *a): return self._cm.__exit__(*a)
+    def execute(self, q, p=()): return self.c.execute(_pg(q), tuple(p))
+
+def db(): return _PgConn()
+
+with db() as c:
+    c.execute("""create table if not exists devices(
+        id text primary key, uuid text, hostname text, username text, os text, version text,
+        cpu text, memory text, master int, password text, note text default '',
+        installed_at bigint, sysinfo_at bigint, last_seen bigint, last_ip text, source text,
+        group_name text default '', owner text default '', local_ip text default '', ext_ip text default '', mac text default '', want_master int)""")
+    c.execute("alter table devices add column if not exists want_master int")
+    for col in ("disk", "nic", "hw_at", "hw_cpu", "hw_ram", "gpu", "printers", "pc_users", "logged_user", "scanners", "activation", "office", "office_detail", "board", "gpu_mem", "cpu_cores", "cpu_threads", "ram_type", "ram_mods", "ram_slots", "ram_used", "bt", "antivirus", "software", "sw_at", "cmd", "cmd_at", "cmd_result", "agent_at", "keys"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    c.execute("create table if not exists hw_history(id text, ts bigint, field text, old text, new text)")
+    c.execute("create index if not exists hw_history_id on hw_history(id, ts)")
+    c.execute("""create table if not exists users(
+        username text primary key, display_name text default '', pw_hash text, is_admin int default 0,
+        group_name text default '', note text default '', created_at bigint, last_login bigint, source text default 'local')""")
+    # второй фактор (TOTP) и версия сессий: смена версии мгновенно завершает все сессии пользователя
+    c.execute("alter table users add column if not exists totp_secret text default ''")
+    c.execute("alter table users add column if not exists totp_on int default 0")
+    # вход через домен (Kerberos/SPNEGO) + ПИН: ПИН — хеш scrypt; браузер запоминается токеном (в базе только sha256)
+    c.execute("alter table users add column if not exists pin_hash text default ''")
+    c.execute("alter table users add column if not exists pin_fails int default 0")
+    c.execute("alter table users add column if not exists pin_set_at bigint default 0")
+    c.execute("create table if not exists pin_devices(token_sha text primary key, username text, created_at bigint, last_used bigint, ip text default '', ua text default '')")
+    c.execute("alter table users add column if not exists totp_last bigint default 0")
+    c.execute("alter table users add column if not exists sess_ver int default 0")
+    c.execute("alter table users add column if not exists elev_until bigint default 0")
+    c.execute("alter table users add column if not exists totp_drift int default 0")
+    # шаблоны прав (роли): пользователю, группе панели и группе AD; права = объединение всех его ролей
+    c.execute("create table if not exists roles(name text primary key, title text, perms text default '[]', builtin int default 0, created_at bigint)")
+    c.execute("alter table users add column if not exists role text default ''")
+    c.execute("alter table users add column if not exists ad_roles text default '[]'")       # роли из сопоставления групп AD (пересчёт при входе)
+    c.execute("alter table users add column if not exists ad_manual int default 0")          # доменный пользователь, одобренный вручную
+    c.execute("update users set note='' where source='ad' and note in ('из Active Directory', 'из Active Directory (одобрен)')")   # 1.0.5: вместо заметки — значок AD
+    c.execute("alter table users add column if not exists manual_groups text default '[]'")  # его группы, заданные администратором
+    c.execute("create table if not exists ad_maps(id bigserial primary key, ad_group text, panel_groups text default '[]', role text default '', created_at bigint)")
+    c.execute("create table if not exists ad_pending(username text primary key, display_name text, ad_groups text default '[]', ip text, ts bigint, attempts int default 1)")       # смещение часов телефона, шагов по 30 с
+    c.execute("alter table users add column if not exists totp_resync text default ''")    # «смещение:шаг» первого кода пары при большом расхождении
+    c.execute("create table if not exists admin_log(id bigserial primary key, ts bigint, username text, ip text, action text, target text, ok int default 1)")
+    c.execute("create table if not exists tokens(token_sha text primary key, username text, created_at bigint, last_used bigint, client_id text, client_uuid text)")
+    # API-токены панели (☰ → API-токены): в базе только sha256, токен показывается один раз
+    c.execute("""create table if not exists api_tokens(id bigserial primary key, token_sha text unique, prefix text, note text default '',
+        username text, scope text default 'read', created_at bigint, expires_at bigint default 0, last_used bigint default 0,
+        last_ip text default '', created_by text default '')""")
+    c.execute("create table if not exists ab(username text primary key, data text, updated_at bigint, auto text default '[]')")
+    c.execute("create table if not exists favs(username text, id text, primary key(username, id))")
+    c.execute("create table if not exists groups(name text primary key, note text default '', created_at bigint)")
+    c.execute("alter table groups add column if not exists role text default ''")
+    c.execute("alter table groups add column if not exists invite text default ''")   # код приглашения (вводят на rd01)
+    c.execute("update groups set invite='' where coalesce(invite,'')<>'' and invite !~ '^[0-9]+$'")   # были буквенные — теперь только цифры
+    c.execute("create table if not exists user_groups(username text, group_name text, primary key(username, group_name))")
+    c.execute("create table if not exists audit(ts bigint, kind text, id text, peer_id text, peer_name text, ip text, action text, raw text)")
+    c.execute("create table if not exists settings(k text primary key, v text)")
+    # права обычных пользователей панели (админу всё разрешено); правило можно дать пользователю или группе
+    for t in ("users", "groups"):
+        for col in ("can_connect", "can_password"): c.execute(f"alter table {t} add column if not exists {col} int default 0")
+    c.execute("alter table devices add column if not exists inst_user text default ''")   # кто запустил установщик RustDesk
+    # ключ агента (2026-11-24): у каждого ПК свой; в базе только sha256, общий REG_TOKEN — лишь до привязки
+    for col in ("agent_key_sha", "agent_key_at", "agent_bind_until"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    # компьютер может быть в нескольких группах; devices.group_name остаётся «первой группой» (для RustDesk API)
+    c.execute("create table if not exists device_groups(id text, group_name text, primary key(id, group_name))")
+    # установка по ссылке rd01/#группа: кто и в какую группу скачивал установщик (для .deb/.pkg, куда группу не вписать)
+    c.execute("create table if not exists dl_groups(ip text primary key, group_name text, ts bigint)")
+    c.execute("insert into device_groups(id, group_name) select id, group_name from devices where coalesce(group_name,'')<>'' on conflict do nothing")
+    # имя и фамилия пользователя ПК: person — вписано вручную (ПК не в домене), person_ad — displayName из AD/FreeIPA
+    for col in ("person", "person_ad"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    # 1.0.7: локация и телефон ПК — значение из справочника (dicts) или новое (сразу попадает в справочник)
+    for col in ("location", "phone"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    c.execute("create table if not exists dicts(kind text, value text, primary key(kind, value))")
+    # когда запись ПК появилась в панели: свежую (ещё не привязанную) запись установщик может зарегистрировать и в строгом режиме
+    c.execute("alter table devices add column if not exists first_seen bigint")
+    # каталог программ и задания установки/удаления (агент забирает раз в минуту через /api/rds/poll)
+    c.execute("""create table if not exists sw_packages(id bigserial primary key, name text, platform text, kind text,
+        source text default '', file text default '', file_name text default '', file_size bigint default 0, sha256 text default '',
+        install_args text default '', uninstall_kind text default '', uninstall_args text default '', detect_name text default '',
+        config text default '', note text default '', created_at bigint, updated_at bigint)""")
+    c.execute("""create table if not exists sw_jobs(id bigserial primary key, device_id text, package_id bigint, pkg_name text,
+        action text, status text, msg text default '', secret text, spec text, created_by text,
+        created_at bigint, started_at bigint, finished_at bigint)""")
+    c.execute("create index if not exists sw_jobs_dev on sw_jobs(device_id, status)")
+    c.execute("alter table sw_jobs add column if not exists tmo int")
+    c.execute("alter table sw_jobs add column if not exists sw_before text")   # список ПО до установки — чтобы узнать имя программы
+    c.execute("alter table sw_packages add column if not exists post_script text default ''")
+    c.execute("create index if not exists audit_ts on audit(ts)")
+    c.execute("create index if not exists tokens_user on tokens(username)")
+

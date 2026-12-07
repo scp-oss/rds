@@ -1,0 +1,217 @@
+// RDS-панель, админка: окно «Настройки»: таймауты, плагины, домен, 2FA, копии, роли, AD, токены, хранилища.
+// Обычный скрипт (общая область видимости с остальными частями); порядок подключения — в templates/admin.html.
+// ---- окно «Настройки»: одна кнопка в меню, разделы — вкладками вверху страницы
+const SETBAR=$('#setBar');
+function setSync(){const on=document.querySelector('.tabs.main button.on'),inS=!!on&&SETBAR.contains(on);if(SETBAR.hidden!==!inS)SETBAR.hidden=!inS;$('#setBtn').classList.toggle('on',inS);   // только при изменении — иначе наблюдатель зацикливается
+ if(inS){try{localStorage.setItem('rds_settab',on.dataset.tab)}catch(e){}}}
+new MutationObserver(setSync).observe(document.querySelector('#col>main'),{subtree:true,attributes:true,attributeFilter:['class','hidden']});
+$('#setBtn').onclick=()=>{let t='';try{t=localStorage.getItem('rds_settab')||''}catch(e){}
+ const ok=b=>b&&getComputedStyle(b).display!='none';let b=t&&SETBAR.querySelector('[data-tab="'+t+'"]');if(!ok(b))b=[...SETBAR.querySelectorAll('button')].find(ok);if(b)b.click()};
+// ---- Настройки → Таймауты и сроки
+async function tmoTab(){await Promise.all([pwLoad(),bkLoad()])}
+$('#tSave').onclick=async()=>{const n=id=>Math.round(+$(id).value);
+ const b={session_ttl_h:n('#tSess'),elev_ttl_min:n('#tElev'),pin_dev_days:n('#tPin'),job_timeout_min:n('#jTmo'),pwr_shutdown_delay:n('#pwSd'),pwr_reboot_delay:n('#pwRd'),backup_every_h:n('#bkE'),backup_keep_days:n('#bkK')};
+ const r=await fetch('/admin/api/settings',{method:'POST',headers:H,body:JSON.stringify(b)});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}toast('Сроки сохранены');tmoTab()};
+document.addEventListener('click',e=>{const a=e.target.closest('[data-go]');if(!a)return;e.preventDefault();document.querySelector('.tabs.main button[data-tab="'+a.dataset.go+'"]')?.click();document.querySelectorAll('.nav2 [data-go]').forEach(x=>x.classList.toggle('on',x===a))});
+document.getElementById('nav').addEventListener('click',e=>{if(e.target.closest('button[data-tab]'))document.querySelectorAll('.nav2 [data-go]').forEach(x=>x.classList.remove('on'))});
+// ---- Настройки → Плагины (управление: только администратор)
+async function plTab(){let d;try{d=await api('/admin/api/plugins/all')}catch(_){return}const PN={windows:'Windows',linux:'Linux',mac:'macOS'};
+ $('#plb').innerHTML=d.plugins.map(p=>`<tr><td><b>${esc(p.title)}</b> <span class="mut">${esc(p.id)}${p.version?' · v'+esc(p.version):''}</span>${p.desc?`<div class="mut" style="font-size:12px">${esc(p.desc)}</div>`:''}<div class="mut" style="font-size:11px">право: ${esc(p.perm||'Плагин «'+p.title+'»')} · sha256 ${esc(p.sha256.slice(0,12))}…</div></td>
+ <td>${p.actions.map(a=>`${esc(a.title)} <span class="mut">(${a.platforms.map(x=>PN[x]).join(', ')})</span>`).join('<br>')}</td>
+ <td>${p.source=='builtin'?'<span class="chip">встроенный</span>':`<span class="chip w">загружен</span><div class="mut" style="font-size:11px;word-break:break-all">${esc(p.origin||'')}</div>`}</td>
+ <td>${p.enabled?'<span class="chip" style="color:var(--ok)">включён</span>':'<span class="chip">выключен</span>'}</td>
+ <td><div class="acts"><button data-pl="src" data-id="${esc(p.id)}">Код</button><button class="${p.enabled?'':'p'}" data-pl="${p.enabled?'off':'on'}" data-id="${esc(p.id)}">${p.enabled?'Выключить':'Включить'}</button>${p.source=='upload'?`<button class="d" data-pl="del" data-id="${esc(p.id)}">✕</button>`:''}</div></td></tr>`).join('')||'<tr><td colspan="5" class="mut">Плагинов нет</td></tr>'}
+$('#plUp').onclick=async()=>{const f=$('#plFile').files[0],url=$('#plUrl').value.trim();if(!f&&!url){toast('Выберите файл или вставьте ссылку');return}
+ const body=f?{json_text:await f.text()}:{url};const r=await fetch('/admin/api/plugins/upload',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}$('#plFile').value='';$('#plUrl').value='';
+ toast((d.updated?'Плагин обновлён':'Плагин загружен')+' и выключен — проверьте код и включите');plTab()};
+$('#plb').addEventListener('click',async e=>{const b=e.target.closest('button[data-pl]');if(!b)return;const id=b.dataset.id,a=b.dataset.pl;
+ if(a=='src'){const t=await (await fetch('/admin/api/plugins/'+encodeURIComponent(id)+'/source',{headers:H})).text();const el=$('#plSrc');el.textContent=t;el.hidden=false;el.scrollIntoView({behavior:'smooth'});return}
+ if(a=='on'&&!confirm('Включить плагин «'+id+'»? Его сценарии смогут запускать пользователи с его правом — на ПК с правами SYSTEM/root.'))return;
+ if(a=='del'&&!confirm('Удалить плагин «'+id+'»? Его задания в очереди отменятся.'))return;
+ const r=a=='del'?await fetch('/admin/api/plugins/'+encodeURIComponent(id),{method:'DELETE',headers:H}):await fetch('/admin/api/plugins/'+encodeURIComponent(id)+'/state',{method:'POST',headers:H,body:JSON.stringify({enabled:a=='on'})});
+ const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+ toast({on:'Плагин включён',off:'Плагин выключен',del:'Плагин удалён'}[a]);plTab();plugLoad()});
+// ---- плагины-действия (/admin/api/plugins; своё право у каждого)
+let PLUG=[];async function plugLoad(){try{PLUG=(await api('/admin/api/plugins')).plugins||[]}catch(_){PLUG=[]}
+ $('#bulkPlug').innerHTML=PLUG.flatMap(p=>p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" title="${esc(p.title)}: ${esc(a.title)} на выбранных ПК">${esc(a.title)}</button>`)).join('')}
+function plugActs(field,id){const p=PLUG.find(x=>x.field==field);if(!p)return'';return `<span class="plugacts">${p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" data-id="${esc(id)}">${esc(a.title)}</button>`).join('')}</span>`}
+document.addEventListener('click',async e=>{const b=e.target.closest('button[data-plug]');if(!b)return;const [pid,aid]=b.dataset.plug.split('/'),p=PLUG.find(x=>x.id==pid),a=p&&p.actions.find(x=>x.id==aid);if(!a)return;
+ const ids=b.dataset.id?[b.dataset.id]:[...SEL];if(!ids.length){toast('Выберите компьютеры');return}
+ const names=ids.map(i=>{const x=all.find(y=>y.id==i)||{};return x.hostname||i}).slice(0,10).join(', ')+(ids.length>10?' …':'');
+ if(!confirm((a.confirm||a.title+'?')+'\n\nКомпьютеры ('+ids.length+'): '+names))return;
+ const r=await fetch('/admin/api/plugins/'+pid+'/'+aid,{method:'POST',headers:H,body:JSON.stringify({ids})});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+ toast(`${a.title}: задание отправлено на ${d.queued} ПК`+(d.skipped&&d.skipped.length?` · нет сценария для ОС: ${d.skipped.slice(0,3).join(', ')}`:'')+' — агент выполнит в течение минуты')});
+
+// вход через домен (Kerberos): keytab, включение, состояние
+async function krbLoad(){let d;try{d=await api('/admin/api/kerberos')}catch(_){return}const need='HTTP/'+d.host+'@'+d.realm,has=(d.principals||[]).includes(need);
+ document.querySelectorAll('.krbH').forEach(x=>x.textContent=d.host);document.querySelectorAll('.krbR').forEach(x=>x.textContent=d.realm||'ДОМЕН');
+ $('#krbOn').checked=!!d.on;$('#krbDel').hidden=!d.keytab;
+ $('#krbSt').innerHTML=(d.keytab?`Keytab: ${(d.principals||[]).map(p=>`<code>${esc(p)}</code>`).join(', ')}`+(has?'':` <span class="chip w" title="Нет ключа для адреса этой панели">нет ${esc(need)}</span>`):'Keytab не загружен')+
+  ` · вход через домен ${d.on?'<b>включён</b>':'выключен'} · ПИН задан у ${d.pins}, запомненных браузеров ${d.devices}`}
+async function krbPost(b,okMsg){const r=await fetch('/admin/api/kerberos',{method:'POST',headers:H,body:JSON.stringify(b)});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);krbLoad();return false}toast(okMsg);krbLoad();return true}
+$('#krbFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;const b=new Uint8Array(await f.arrayBuffer());let s='';b.forEach(x=>s+=String.fromCharCode(x));
+ await krbPost({keytab_b64:btoa(s)},'Keytab загружен');e.target.value=''};
+$('#krbOn').onchange=e=>krbPost({on:e.target.checked},e.target.checked?'Вход через домен включён':'Вход через домен выключен');
+$('#krbDel').onclick=()=>{if(confirm('Удалить keytab? Вход через домен выключится, ПИН пользователей сохранятся.'))krbPost({delete_keytab:true},'Keytab удалён')};
+async function adLoad(){krbLoad();const d=await api('/admin/api/ad');$('#adKind').value=d.kind||'ad';$('#adUrl').value=d.url;$('#adBase').value=d.base_dn;$('#adBind').value=d.bind_user;$('#adPw').value=d.bind_pw;
+ $('#adAdm').value=d.admin_group;$('#adPre').value=d.group_prefix;$('#adOn').checked=d.enabled=='1';$('#adOut').textContent=d.users?('Пользователей из AD в панели: '+d.users):''}
+const adBody=()=>({kind:$('#adKind').value,url:$('#adUrl').value.trim(),base_dn:$('#adBase').value.trim(),bind_user:$('#adBind').value.trim(),bind_pw:$('#adPw').value,admin_group:$('#adAdm').value.trim(),group_prefix:$('#adPre').value,enabled:$('#adOn').checked});
+$('#adf').onsubmit=async e=>{e.preventDefault();const r=await fetch('/admin/api/ad',{method:'POST',headers:H,body:JSON.stringify(adBody())});toast(r.ok?'Сохранено':'Ошибка '+r.status);if(r.ok)adLoad()};
+$('#adTest').onclick=async()=>{$('#adOut').textContent='Проверяю…';const r=await fetch('/admin/api/ad/test',{method:'POST',headers:H,body:JSON.stringify({...adBody(),login:$('#adTL').value.trim(),password:$('#adTP').value})});
+ const d=await r.json().catch(()=>({}));$('#adOut').innerHTML=stepsHtml(r.ok?(d.steps||[]):['✗ '+(d.detail||('Ошибка '+r.status))]);$('#adTP').value=''};
+const vt=v=>((String(v||'').match(/\d+/g))||['0']).slice(0,4).map(Number);
+function vlt(a,b){const x=vt(a),y=vt(b);for(let i=0;i<Math.max(x.length,y.length);i++){const p=x[i]||0,q=y[i]||0;if(p!=q)return p<q}return false}
+function osIcon(o){const s=String(o||'').toLowerCase();
+ if(/windows/.test(s))return '<svg viewBox="0 0 24 24" aria-label="Windows"><path fill="#1e88e5" d="M3 5.5 10.5 4.4v7H3zM11.5 4.3 21 3v8.4h-9.5zM3 12.6h7.5v7L3 18.5zM11.5 12.6H21V21l-9.5-1.3z"/></svg>';
+ if(/mac/.test(s))return '<svg viewBox="0 0 24 24" aria-label="macOS"><path fill="currentColor" d="M16.4 12.6c0-2.4 2-3.6 2.1-3.6-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.6.9-.8 0-1.9-.9-3.1-.8-1.6 0-3.1.9-3.9 2.4-1.7 2.9-.4 7.2 1.2 9.6.8 1.2 1.7 2.5 3 2.4 1.2 0 1.6-.8 3.1-.8s1.8.8 3.1.8c1.3 0 2.1-1.2 2.9-2.3.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.6-4zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"/></svg>';
+ if(/linux|debian|ubuntu|astra|alt|centos|rocky|alma|fedora|suse|arch|redos|mint/.test(s))return '<span class="lx" aria-label="Linux">🐧</span>';
+ return '<span class="mut">—</span>'}
+
+// ---------------- двухфакторная защита своего входа (TOTP: Google Authenticator, Яндекс Ключ, Aegis, 1Password…)
+async function srvClock(){try{const t0=Date.now(),d=await api('/api/time'),t1=Date.now(),df=Math.round((d.t*1000-(t0+t1)/2)/1000);
+ return '<p class="mut" style="margin:8px 0 0">Время сервера: '+new Date(d.t*1000).toLocaleTimeString('ru-RU')+(Math.abs(df)>=20?' — <b style="color:var(--err)">расходится с этим устройством на '+Math.abs(df)+' с</b>':' (совпадает с этим устройством)')+'</p>'}catch(_){return''}}
+async function tfaOpen(){const c=$('#tfac');let s;try{s=await api('/admin/api/me/2fa')}catch(e){toast('Ошибка');return}
+ if(s.on){c.innerHTML='<h3>Двухфакторная защита включена</h3><p class="mut">При входе в панель нужен код из приложения. Чтобы выключить, введите текущий код.</p><div class="adf"><label>Код из приложения<input type="text" id="tfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label><button class="d" id="tfaOff" type="button">Выключить 2FA</button></div>'}
+ else c.innerHTML='<h3>Двухфакторная защита</h3><p class="mut">Кроме пароля, при входе понадобится 6-значный код из приложения на телефоне. Даже если пароль украдут, без телефона в панель не войти.</p><button class="p" id="tfaGo" type="button">Включить</button>';
+ c.insertAdjacentHTML('beforeend',await srvClock());$('#tfam').classList.add('on')}
+$('#tfaBtn').onclick=()=>{sideClose();tfaOpen()};
+$('#tfax').onclick=()=>$('#tfam').classList.remove('on');
+$('#tfac').addEventListener('click',async e=>{const c=$('#tfac');
+ if(e.target.id=='tfaGo'){const r=await fetch('/admin/api/me/2fa/setup',{method:'POST',headers:H});const d=await r.json().catch(()=>({}));if(!r.ok){toast(d.detail||'Ошибка '+r.status);return}
+  c.innerHTML='<h3>Включение 2FA</h3><p class="mut">1. Отсканируйте QR-код приложением-аутентификатором (или введите ключ вручную).</p>'+(d.qr_svg?'<div style="background:#fff;display:inline-block;padding:6px;border-radius:8px">'+d.qr_svg+'</div>':'')+
+  '<p style="word-break:break-all"><span class="mut">Ключ:</span> <code>'+esc(d.secret.replace(/(.{4})/g,'$1 ').trim())+'</code></p><p class="mut">2. Введите код, который показало приложение.</p><div class="adf"><label>Код из приложения<input type="text" id="tfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label><button class="p" id="tfaOn" type="button">Подтвердить и включить</button></div>';
+  $('#tfaCode').focus();return}
+ if(e.target.id=='tfaOn'||e.target.id=='tfaOff'){const on=e.target.id=='tfaOn';const r=await fetch('/admin/api/me/2fa/'+(on?'enable':'disable'),{method:'POST',headers:H,body:JSON.stringify({code:$('#tfaCode').value})});const d=await r.json().catch(()=>({}));
+  if(!r.ok){toast(d.detail||'Ошибка '+r.status);return}if($('#tfam').classList.contains('pane'))setTimeout(tfaOpen,300);else $('#tfam').classList.remove('on');toast(on?'Двухфакторная защита включена. Другие сессии завершены.':'Двухфакторная защита выключена')}});
+
+$('#isp').onchange=async e=>{const on=e.target.checked;try{await api('/admin/api/settings',{method:'POST',headers:H,body:JSON.stringify({isp_lookup:on})})}catch(_){e.target.checked=!on;toast('Ошибка');return}
+ toast(on?'Провайдер по IP: база загружается, через минуту появится в списке':'Определение провайдера выключено');if(on){setTimeout(()=>{load();pwLoad()},20000);setTimeout(()=>{load();pwLoad()},60000)}else load()};
+ $('#a2fa').onchange=async e=>{const on=e.target.checked;const r=await fetch('/admin/api/settings',{method:'POST',headers:H,body:JSON.stringify({admin_2fa_required:on})});const d=await r.json().catch(()=>({}));
+ if(!r.ok){e.target.checked=!on;toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}toast(on?'Теперь опасные действия доступны только администраторам с 2FA':'Требование 2FA выключено')};
+$('#dlMe').addEventListener('click',async e=>{e.preventDefault();const href=e.currentTarget.href;try{const s=await api('/admin/api/me/elev');if(!s.elevated&&!await window.rdsElevate())return}catch(_){return}location.href=href});
+$('#alogBtn').onclick=async()=>{sideClose();let d;try{d=await api('/admin/api/adminlog')}catch(_){toast('Ошибка');return}
+ $('#alogb').innerHTML=d.events.map(x=>'<tr><td class="mut">'+esc(new Date(x.ts*1000).toLocaleString('ru-RU'))+'</td><td>'+esc(x.username)+'</td><td class="mut">'+esc(x.ip)+'</td><td>'+(x.ok?'':'<b style="color:var(--err)">✗</b> ')+esc(x.action)+'</td><td class="mut">'+esc(x.target)+'</td></tr>').join('')||'<tr><td colspan="5" class="mut">Пусто</td></tr>';
+ $('#alogm').classList.add('on')};
+$('#alogx').onclick=()=>$('#alogm').classList.remove('on');
+$('#clogBtn').onclick=async()=>{sideClose();let d;try{d=await api('/admin/api/audit')}catch(_){toast('Ошибка');return}
+ $('#clogb').innerHTML=d.events.map(x=>'<tr><td class="mut">'+esc(new Date(x.ts*1000).toLocaleString('ru-RU'))+'</td><td>'+esc(x.hostname||'')+' <span class="mut">'+esc(x.id||'')+'</span></td><td>'+esc(x.peer_name||'')+' <span class="mut">'+esc(x.peer_id||'')+'</span></td><td class="mut">'+esc(x.ip||'')+'</td><td>'+esc(x.action||x.kind||'')+'</td></tr>').join('')||'<tr><td colspan="5" class="mut">Пусто</td></tr>';
+ $('#clogm').classList.add('on')};
+$('#clogx').onclick=()=>$('#clogm').classList.remove('on');
+async function minvDraw(){let d;try{d=await api('/admin/api/my/invites')}catch(_){toast('Ошибка');return false}
+ $('#minvb').innerHTML=(d.invites||[]).map(v=>`<div class="inv" style="padding:10px 0;border-bottom:1px solid var(--line)"><b>${esc(v.group)}</b> <span class="mut">Ссылка</span> <code>${esc(v.link)}</code><button data-mi="cp" data-v="${esc(v.link)}">Копировать</button> <span class="mut">Код</span> <code class="invc">${esc(v.code)}</code><button data-mi="cp" data-v="${esc(v.code)}">Копировать</button><button data-mi="new" data-g="${esc(v.group)}">Новый код</button></div>`).join('')||'<p class="mut">Вы не состоите ни в одной группе</p>';return true}
+$('#minvBtn').onclick=async()=>{sideClose();if(await minvDraw())$('#minvm').classList.add('on')};
+$('#minvx').onclick=()=>$('#minvm').classList.remove('on');
+$('#minvb').addEventListener('click',async e=>{const b=e.target.closest('button[data-mi]');if(!b)return;
+ if(b.dataset.mi=='cp'){try{await navigator.clipboard.writeText(b.dataset.v);toast('Скопировано')}catch(_){toast('Не удалось скопировать — выделите вручную')}return}
+ if(!confirm('Новый код для «'+b.dataset.g+'»? Старый перестанет работать.'))return;const r=await fetch('/admin/api/my/invites/'+encodeURIComponent(b.dataset.g),{method:'POST',headers:H});toast(r.ok?'Новый код создан':'Ошибка '+r.status);minvDraw()});
+
+// ---------------- резервные копии базы: настройки и состояние (копии делает служба на сервере каждые 15 мин по расписанию)
+const fmtSz=b=>b>=1073741824?(b/1073741824).toFixed(1)+' ГБ':b>=1048576?(b/1048576).toFixed(1)+' МБ':Math.max(1,Math.round(b/1024))+' КБ';
+async function bkLoad(){try{const d=await api('/admin/api/backups');$('#bkE').value=d.backup_every_h;$('#bkD').value=d.backup_dir;$('#bkK').value=d.backup_keep_days;$('#bkM').value=d.backup_max_mb;
+ const last=d.files[0],st=d.status;let t='Копий: '+d.count+(d.count?', всего '+fmtSz(d.total):'')+'.';
+ if(last)t+=' Последняя: '+new Date(last.ts*1000).toLocaleString('ru-RU')+' ('+fmtSz(last.size)+').';
+ if(d.real_dir)t+=' Каталог: '+d.real_dir+(d.free!=null?', свободно '+fmtSz(d.free):'')+'.';if(d.warn)t+=' ⚠ '+d.warn+' — копии идут в каталог по умолчанию.';
+ if(st&&!st.ok)t+=' ⚠ Последний запуск с ошибкой: '+(st.error||'')+'.';if(d.pending)t+=' Ждёт выполнения копия вне расписания (до 15 мин).';$('#bkInfo').textContent=t}catch(_){}}
+$('#bkSave').onclick=async()=>{const b={backup_dir:$('#bkD').value.trim(),backup_every_h:Math.round(+$('#bkE').value),backup_keep_days:Math.round(+$('#bkK').value),backup_max_mb:Math.round(+$('#bkM').value)};
+ const r=await fetch('/admin/api/settings',{method:'POST',headers:H,body:JSON.stringify(b)});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+ toast('Сохранено: '+d.backup_dir+', копия раз в '+d.backup_every_h+' ч, хранить '+d.backup_keep_days+' дн., не больше '+d.backup_max_mb+' МБ');bkLoad()};
+$('#bkNow').onclick=async()=>{const r=await fetch('/admin/api/backups/now',{method:'POST',headers:H});toast(r.ok?'Копия будет сделана в течение 15 минут':'Ошибка '+r.status);bkLoad()};
+if(typeof ADM!=='undefined')setTimeout(()=>{if(ADM)bkLoad()},1500);
+
+
+// ---------------- шаблоны прав (роли)
+let ROLES=[],PKEYS={};
+async function rolesLoad(){try{const d=await api('/admin/api/roles');ROLES=d.roles;PKEYS=d.perm_keys}catch(_){}}
+const roleTitle=n=>(ROLES.find(r=>r.name==n)||{}).title||n;
+function roleOpts(cur,withAdmin){return '<option value="">— без шаблона —</option>'+ROLES.filter(r=>withAdmin||r.name!='admin').map(r=>`<option value="${esc(r.name)}" ${r.name==cur?'selected':''}>${esc(r.title)}</option>`).join('')}
+function roleSel(kind,key,cur,withAdmin){return `<select class="rsel" data-k="${kind}" data-n="${esc(key)}">${roleOpts(cur,withAdmin)}</select>`}
+async function roleTab(){await rolesLoad();const K=Object.keys(PKEYS);
+ $('#roleHd').innerHTML='<th>Шаблон</th>'+K.map(k=>`<th style="font-size:11px" title="${esc(PKEYS[k])}">${esc(PKEYS[k])}</th>`).join('')+'<th>Где назначен</th><th></th>';
+ $('#roleB').innerHTML=ROLES.map(r=>{const adm=r.name=='admin';return `<tr data-r="${esc(r.name)}"><td><input type="text" class="rtitle" value="${esc(r.title)}" ${adm?'disabled':''} style="width:100%;min-width:130px">${r.builtin?' <span class="chip">встроенный</span>':''}</td>`+
+  K.map(k=>`<td style="text-align:center"><input type="checkbox" class="rp" value="${k}" ${adm||r.perms.includes(k)||r.perms.includes('*')?'checked':''} ${adm?'disabled':''}></td>`).join('')+
+  `<td class="mut">польз.: ${r.users}, групп: ${r.groups}, AD: ${r.ad_maps}</td><td><div class="acts">${adm?'<span class="mut">все права</span>':`<button class="p" data-ra="save">Сохранить</button>`}${r.builtin?'':`<button class="d" data-ra="del">✕</button>`}</div></td></tr>`}).join('')}
+$('#roleB').addEventListener('click',async e=>{const b=e.target.closest('button[data-ra]');if(!b)return;const tr=b.closest('tr'),n=tr.dataset.r;
+ if(b.dataset.ra=='save'){const body={name:n,title:tr.querySelector('.rtitle').value.trim(),perms:[...tr.querySelectorAll('.rp:checked')].map(x=>x.value)};
+  const r=await fetch('/admin/api/roles',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));toast(r.ok?'Шаблон сохранён':(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));roleTab()}
+ if(b.dataset.ra=='del'&&confirm('Удалить шаблон «'+roleTitle(n)+'»? У пользователей, групп и сопоставлений AD он будет снят.')){const r=await fetch('/admin/api/roles/'+encodeURIComponent(n),{method:'DELETE',headers:H});toast(r.ok?'Удалён':'Ошибка '+r.status);roleTab()}});
+$('#roleNew').onclick=async()=>{const t=prompt('Название нового шаблона (права отметите в таблице):');if(!t||!t.trim())return;
+ const r=await fetch('/admin/api/roles',{method:'POST',headers:H,body:JSON.stringify({title:t.trim(),perms:['hw']})});const d=await r.json().catch(()=>({}));toast(r.ok?'Шаблон создан — отметьте права и нажмите «Сохранить»':(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));roleTab()};
+// назначение шаблона пользователю / группе (выпадающий список в строке)
+document.addEventListener('change',async e=>{const s=e.target.closest('select.rsel');if(!s)return;const n=s.dataset.n,role=s.value;
+ const url=s.dataset.k=='urole'?'/admin/api/users/role':'/admin/api/groups/'+encodeURIComponent(n)+'/role';const body=s.dataset.k=='urole'?{users:[n],role}:{role};
+ const r=await fetch(url,{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));toast(r.ok?'Шаблон назначен':(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));
+ if(s.dataset.k=='urole')users();else grpTab()});
+// массовое назначение пользователям
+function ubSel(){const n=document.querySelectorAll('#ub .usel:checked').length;$('#ubN').textContent=n?'Выбрано: '+n:'Отметьте пользователей, чтобы назначить шаблон сразу нескольким';$('#ubRole').innerHTML=roleOpts('',true)}
+$('#ub').addEventListener('change',e=>{if(e.target.classList.contains('usel'))ubSel()});
+$('#ubAll').onchange=e=>{document.querySelectorAll('#ub .usel').forEach(x=>x.checked=e.target.checked);ubSel()};
+$('#ubApply').onclick=async()=>{const us=[...document.querySelectorAll('#ub .usel:checked')].map(x=>x.value);if(!us.length){toast('Никто не выбран');return}
+ const role=$('#ubRole').value;if(!confirm('Назначить шаблон «'+(role?roleTitle(role):'без шаблона')+'» пользователям: '+us.length+'?'))return;
+ const r=await fetch('/admin/api/users/role',{method:'POST',headers:H,body:JSON.stringify({users:us,role})});const d=await r.json().catch(()=>({}));toast(r.ok?'Назначено: '+d.n:(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));$('#ubAll').checked=false;users()};
+setTimeout(()=>{if(typeof ADM!=='undefined'&&ADM)rolesLoad().then(ubSel)},1200);
+// AD: сопоставления и очередь одобрения
+async function amLoad(){await rolesLoad();let d;try{d=await api('/admin/api/ad/maps')}catch(_){return}
+ $('#amRole').innerHTML=roleOpts('',true);$('#adAppr').checked=!!d.approval;
+ $('#amB').innerHTML=d.maps.map(m=>`<tr><td class="id">${esc(m.ad_group)}</td><td>${m.panel_groups.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}</td><td>${m.role?esc(roleTitle(m.role)):'<span class="mut">—</span>'}</td><td><div class="acts"><button data-am="edit" data-i="${m.id}">Изменить</button><button class="d" data-am="del" data-i="${m.id}">✕</button></div></td></tr>`).join('')||'<tr><td colspan="4" class="mut">Сопоставлений нет</td></tr>';
+ AMAPS=d.maps;$('#apN').textContent=d.pending.length?'('+d.pending.length+')':'';
+ $('#apB').innerHTML=d.pending.map(p=>`<tr data-u="${esc(p.username)}"><td class="id">${esc(p.username)}</td><td>${esc(p.display_name||'')}</td><td>${p.ad_groups.map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}</td><td class="mut">${new Date(p.ts*1000).toLocaleString('ru-RU')}${p.attempts>1?' ('+p.attempts+' попыт.)':''}</td><td><select class="apRole">${roleOpts('operator',true)}</select></td><td><input type="text" class="apGrp" placeholder="Офис, Склад" style="min-width:140px"></td><td><div class="acts"><button class="p" data-ap="approve">Разрешить</button><button class="d" data-ap="reject">Отклонить</button></div></td></tr>`).join('')||'<tr><td colspan="7" class="mut">Никто не ждёт</td></tr>'}
+let AMAPS=[];
+$('#amf').onsubmit=async e=>{e.preventDefault();const body={id:+$('#amId').value||undefined,ad_group:$('#amAd').value.trim(),panel_groups:$('#amPg').value.split(',').map(s=>s.trim()).filter(Boolean),role:$('#amRole').value};
+ const r=await fetch('/admin/api/ad/maps',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+ $('#amf').reset();$('#amId').value='';toast('Сопоставление сохранено');amLoad();groups()};
+$('#amB').addEventListener('click',async e=>{const b=e.target.closest('button[data-am]');if(!b)return;const m=AMAPS.find(x=>x.id==b.dataset.i);if(!m)return;
+ if(b.dataset.am=='edit'){$('#amId').value=m.id;$('#amAd').value=m.ad_group;$('#amPg').value=m.panel_groups.join(', ');$('#amRole').value=m.role;$('#amAd').focus()}
+ if(b.dataset.am=='del'&&confirm('Удалить сопоставление «'+m.ad_group+'»? Его участники потеряют эти права при следующем входе.')){const r=await fetch('/admin/api/ad/maps/'+m.id,{method:'DELETE',headers:H});toast(r.ok?'Удалено':'Ошибка '+r.status);amLoad()}});
+$('#apB').addEventListener('click',async e=>{const b=e.target.closest('button[data-ap]');if(!b)return;const tr=b.closest('tr'),u=tr.dataset.u;
+ const body=b.dataset.ap=='reject'?{action:'reject'}:{action:'approve',role:tr.querySelector('.apRole').value,groups:tr.querySelector('.apGrp').value.split(',').map(s=>s.trim()).filter(Boolean)};
+ if(b.dataset.ap=='reject'&&!confirm('Отклонить '+u+'? При следующей попытке входа он снова появится в очереди.'))return;
+ const r=await fetch('/admin/api/ad/pending/'+encodeURIComponent(u),{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));toast(r.ok?(b.dataset.ap=='reject'?'Отклонён':'Доступ разрешён'):(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));amLoad();users()});
+$('#adAppr').onchange=async e=>{const on=e.target.checked;const r=await fetch('/admin/api/settings',{method:'POST',headers:H,body:JSON.stringify({ad_approval:on})});if(!r.ok){e.target.checked=!on;toast('Ошибка '+r.status);return}toast(on?'Вход по одобрению включён':'Вход по одобрению выключен')};
+document.querySelector('.tabs.main button[data-tab=ad]').addEventListener('click',()=>amLoad());
+// техник: массовая установка ПО на выбранные ПК (только из каталога)
+$('#bulkSw').onclick=async()=>{const ids=[...SEL];if(!ids.length)return;let d;try{d=await api('/admin/api/pkgs')}catch(_){toast('Нет доступа к каталогу ПО');return}
+ const ps=d.pkgs||[];if(!ps.length){toast('Каталог ПО пуст');return}
+ $('#dpc').innerHTML=`<h3>ПО для выбранных компьютеров (${ids.length})</h3><p class="sub">Программа из каталога и действие. Компьютеры с другой ОС будут пропущены.</p><div class="adf"><label>Программа<select id="bsP">${ps.map(p=>`<option value="${p.id}">${esc(p.name)} — ${esc(PLAT[p.platform]||p.platform)}</option>`).join('')}</select></label><label>Действие<select id="bsA"><option value="auto">Установить / обновить</option><option value="uninstall">Удалить</option></select></label><button class="p" id="bsGo" type="button">Далее</button></div>`;
+ $('#dpm').classList.add('on');$('#bsGo').onclick=()=>{const p=ps.find(x=>x.id==$('#bsP').value);openDeploy({pkg:p,action:$('#bsA').value,devices:ids})}};
+
+// ---------------- API-токены
+async function apitOpen(newTok){sideClose();let d;try{d=await api('/admin/api/api-tokens')}catch(_){toast('Ошибка');return}
+ const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
+ const rows=d.tokens.map(k=>`<tr><td><code>${e(k.prefix)}…</code></td><td><input class="apn" data-id="${k.id}" value="${e(k.note||'')}" maxlength="200" placeholder="заметка" style="width:100%;min-width:150px"></td><td>${k.scope=='write'?'чтение и запись':'только чтение'}</td><td>${e(k.username)}</td><td>${t(k.created_at)}</td><td>${k.expires_at?(k.expires_at<d.now?'<span style="color:var(--warn)">истёк</span> ':'')+t(k.expires_at):'бессрочно'}</td><td>${k.last_used?t(k.last_used)+'<br><span class="mut">'+e(k.last_ip||'')+'</span>':'<span class="mut">не использовался</span>'}</td><td><button class="apd" data-id="${k.id}" data-p="${e(k.prefix)}" title="Удалить токен" type="button">🗑</button></td></tr>`).join('')||'<tr><td colspan="8" class="mut">Токенов пока нет</td></tr>';
+ $('#apitc').innerHTML=`<h3>API-токены</h3><p class="mut">Доступ к API панели для скриптов и интеграций: заголовок <code>Authorization: Bearer &lt;токен&gt;</code>, запросы к этой же админке (<code>/admin/api/…</code>). Токен действует от имени создавшего администратора. Действия, требующие подтверждения кодом 2FA (питание, задания ПО, пользователи, права, настройки), по токену недоступны. Токен показывается один раз — в базе хранится только его хэш.</p>
+ ${newTok?`<div style="margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:8px"><b>Новый токен — скопируйте сейчас, больше он не покажется:</b><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px"><code style="word-break:break-all">${e(newTok)}</code><button id="apiCp" type="button">Копировать</button></div></div>`:''}
+ <div class="tw" style="overflow:auto"><table class="hwt" style="min-width:820px"><thead><tr><th>Токен</th><th>Заметка</th><th>Права</th><th>Владелец</th><th>Создан</th><th>Действует до</th><th>Последнее использование</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+ <h4>Новый токен</h4><div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Заметка<input type="text" id="apiNote" maxlength="200" placeholder="для чего токен"></label><label>Права<select id="apiScope" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit"><option value="read">только чтение</option><option value="write">чтение и запись</option></select></label><label>Срок, дней (0 — бессрочно)<input id="apiDays" type="number" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit" min="0" max="3650" value="90"></label></div><p><button class="p" id="apiAdd" type="button">Создать токен</button></p>`;
+ $('#apitm').classList.add('on');
+ if(newTok)$('#apiCp').onclick=()=>{navigator.clipboard.writeText(newTok).then(()=>toast('Скопировано'),()=>toast('Не удалось скопировать — выделите токен вручную'))};
+ document.querySelectorAll('#apitc .apn').forEach(i=>i.onchange=async()=>{try{await api('/admin/api/api-tokens/'+i.dataset.id+'/note',{method:'POST',headers:H,body:JSON.stringify({note:i.value})});toast('Заметка сохранена')}catch(_){toast('Ошибка')}});
+ document.querySelectorAll('#apitc .apd').forEach(b=>b.onclick=async()=>{if(!confirm('Удалить токен '+b.dataset.p+'…? Скрипты с ним перестанут работать.'))return;try{await api('/admin/api/api-tokens/'+b.dataset.id,{method:'DELETE',headers:H})}catch(_){toast('Ошибка');return}toast('Токен удалён');apitOpen()});
+ $('#apiAdd').onclick=async()=>{let r;try{r=await api('/admin/api/api-tokens',{method:'POST',headers:H,body:JSON.stringify({note:$('#apiNote').value,scope:$('#apiScope').value,days:+$('#apiDays').value||0})})}catch(_){toast('Не удалось создать токен');return}apitOpen(r.token)}}
+$('#apitBtn').onclick=()=>apitOpen();$('#apitx').onclick=()=>{$('#apitm').classList.remove('on');$('#apitc').innerHTML=''};
+
+// ---------------- шифрование копий и внешние хранилища rds-vault
+async function vlOpen(){sideClose();let d;try{d=await api('/admin/api/vaults')}catch(_){toast('Ошибка');return}const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
+ const rows=d.vaults.map(v=>{const s=v.status||{};const st=!s.checked?'<span class="mut">ещё не проверялось</span>':s.ok?`<span style="color:var(--ok)">● в сети</span> · копий ${s.count}, ${fmtSz(s.total||0)}, свободно ${fmtSz(s.free||0)} · последняя отправка ${t(s.last_ts)}`:`<span style="color:var(--err)">● ошибка</span>: ${e(s.error||'')}`;
+  return `<tr><td>${e(v.name)}</td><td class="id" style="font-size:13px">${e(v.host)}:${v.port}</td><td style="font-size:13px">${st}</td><td><button class="d" data-vd="${v.id}">✕</button></td></tr>`}).join('')||'<tr><td colspan="4" class="mut">Хранилищ нет</td></tr>';
+ $('#vlc').innerHTML=`<h3>Шифрование и внешние хранилища копий</h3>
+ <h4>1. Шифрование</h4><p class="mut">${d.encrypted?'✅ Копии шифруются (age). Открытый ключ: <code style="font-size:11px;word-break:break-all">'+e(d.age_recipient)+'</code>':'⚠ Копии пока не шифруются, во внешние хранилища они не отправляются.'}</p>
+ <p><button id="vlKey" ${d.encrypted?'':'class="p"'}>${d.encrypted?'Заменить ключ…':'Создать ключ шифрования'}</button></p><div id="vlKeyOut"></div>
+ <h4>2. Хранилища</h4><p class="mut">Сервер RDS после каждой копии отправляет её (уже зашифрованной) во все хранилища по взаимному TLS. Хранилище умеет только принять файл и показать список — удалить копии по сети нельзя, старые оно чистит само.</p>
+ <div class="tw"><table class="hwt"><thead><tr><th>Имя</th><th>Адрес</th><th>Состояние</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+ <div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Имя<input type="text" id="vlN" placeholder="Сервер копий, диск 1 ТБ"></label><label>Адрес (IP или имя)<input type="text" id="vlH" placeholder="192.168.1.20"></label><label>Порт<input type="number" id="vlP" value="8743"></label><label>Каталог на той машине<input type="text" id="vlD" placeholder="/mnt/disk/rds-vault"></label><button class="p" id="vlAdd" type="button">Добавить</button></div><div id="vlOut"></div>`;
+ $('#vlm').classList.add('on')}
+$('#bkVault').onclick=vlOpen;$('#vlx').onclick=()=>$('#vlm').classList.remove('on');
+$('#vlc').addEventListener('click',async e=>{const b=e.target;
+ if(b.id=='vlKey'){if(b.textContent.startsWith('Заменить')&&!confirm('Заменить ключ? Новые копии будут шифроваться новым ключом; для старых копий нужен СТАРЫЙ закрытый ключ — не выбрасывайте его.'))return;
+  const r=await fetch('/admin/api/backup-key',{method:'POST',headers:H});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+  const blob=URL.createObjectURL(new Blob(['# Закрытый ключ копий RDS ('+location.host+', '+new Date().toLocaleString('ru-RU')+')\n# Открытый: '+d.recipient+'\n'+d.secret+'\n'],{type:'text/plain'}));
+  $('#vlKeyOut').innerHTML=`<div style="border:2px solid var(--warn);border-radius:10px;padding:10px;margin:6px 0"><b>Закрытый ключ показан ОДИН раз — сохраните его сейчас</b> (флешка, менеджер паролей). Без него копию не расшифровать; на сервере он не хранится.<pre style="white-space:pre-wrap;word-break:break-all;font-size:12px;margin:6px 0">${esc(d.secret)}</pre><a class="b p" href="${blob}" download="rds-backup-key.txt">⬇ Скачать файл ключа</a></div>`;toast('Ключ создан');return}
+ if(b.id=='vlAdd'){const body={name:$('#vlN').value.trim(),host:$('#vlH').value.trim(),port:+$('#vlP').value,dir:$('#vlD').value.trim()||undefined};
+  const r=await fetch('/admin/api/vaults',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+  $('#vlOut').innerHTML=`<div style="border:2px solid var(--warn);border-radius:10px;padding:10px;margin:8px 0"><b>Выполните на машине хранилища</b> (команда показана один раз: в ней закрытый ключ хранилища):<div class="cmdl"><code id="vlCmd">${esc(d.install)}</code><button type="button" id="vlCp">Копировать</button></div><p class="mut">${esc(d.note)}</p></div>`;
+  $('#vlCp').onclick=()=>copy(d.install,'Команда скопирована');return}
+ if(b.dataset.vd&&confirm('Убрать хранилище из рассылки? Уже отправленные копии в нём останутся.')){const r=await fetch('/admin/api/vaults/'+b.dataset.vd,{method:'DELETE',headers:H});toast(r.ok?'Убрано':'Ошибка '+r.status);vlOpen()}});
