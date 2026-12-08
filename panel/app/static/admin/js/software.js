@@ -192,6 +192,7 @@ document.addEventListener('keydown',e=>{if(e.key=='Escape')$('#dpm').classList.r
 // «Удалить» в окне «Установленное ПО» и «Обновить данные сейчас» в Hardware
 $('#hwm').addEventListener('click',async e=>{const d=e.target.closest('[data-swdel]');
  if(d){$('#hwm').classList.remove('on');openDeploy({name:d.dataset.swdel,action:'uninstall',byname:true,devices:[d.dataset.id]});return}
+ if(e.target.id=='hwAkBind'){const id=e.target.dataset.id;const r=await fetch('/admin/api/devices/'+encodeURIComponent(id)+'/agent-bind',{method:'POST',headers:H});const j=await r.json().catch(()=>({}));toast(r.ok?'Окно привязки открыто на 15 минут':(j.detail&&j.detail.msg||j.detail||'Ошибка '+r.status));return}
  if(e.target.id=='hwAkReset'){const id=e.target.dataset.id;if(!confirm('Сбросить ключ агента этого ПК? Агент, который первым обратится к панели в течение часа, получит новый ключ. Делайте это только после переустановки системы на ПК.'))return;
   const r=await fetch('/admin/api/devices/'+encodeURIComponent(id)+'/agent-reset',{method:'POST',headers:H});const j=await r.json().catch(()=>({}));toast(r.ok?'Привязка сброшена: окно открыто на час':(j.detail||'Ошибка '+r.status));return}
  if(e.target.id=='hwRefresh'){const id=e.target.dataset.id,x=all.find(y=>y.id==id)||{};if(!confirm('Обновить данные '+(x.hostname||id)+'? Агент соберёт их в течение минуты.'))return;

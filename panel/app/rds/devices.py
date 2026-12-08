@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from rds.config import API_URL, CLIENT_URL, D, DIST, HBBS_DB, ONLINE_SEC, RDS_HOST
 from rds.db import db
 from rds.util import ID_RX, body_json, clip, now
-from rds.security import csrf, seen_map, stepup
+from rds.security import admin_log, csrf, seen_map, session_user, stepup, via_token
 from rds.ad import ad_cfg, ad_lookup
 from rds.builder import STATE, current_version, cycle, server_key
 from rds.panel_auth import admin_only, need_perm, panel_user, perms
@@ -128,6 +128,25 @@ def device_agent_reset(i: str, req: Request):
     if not n: raise HTTPException(404)
     print(f"[agent] {i}: привязка сброшена администратором", flush=True)
     return {"ok": True}
+
+@router.post("/admin/api/devices/{i}/agent-bind")
+def device_agent_bind(i: str, req: Request):
+    """Разрешить привязку агента у ПК, который ещё НЕ привязан (строгий режим отклоняет его агент).
+    Окно 15 мин: первый запрос агента с общим токеном получит свой ключ. Ключ уже привязанного ПК не трогается.
+    Из панели — с подтверждением 2FA; по API — только токеном с правом «привязка агентов»."""
+    admin_only(req); csrf(req)
+    tok = via_token(req)
+    if tok:
+        if tok["scope"] != "bind": raise HTTPException(403, "Нужен API-токен с правом «привязка агентов»")
+        admin_log(session_user(req)["username"], req.client.host if req.client else "", f"разрешение привязки агента (API-токен {tok['prefix']}…)", i, 1)
+    else:
+        stepup(req, "разрешение привязки агента")
+    with db() as c:
+        if not c.execute("select 1 from devices where id=?", (i,)).fetchone(): raise HTTPException(404)
+        n = c.execute("update devices set agent_bind_until=? where id=? and coalesce(agent_key_sha,'')=''", (str(now() + 900), i)).rowcount
+    if not n: raise HTTPException(409, "ПК уже привязан — для переустановки системы используйте сброс ключа")
+    print(f"[agent] {i}: открыто окно привязки на 15 мин", flush=True)
+    return {"ok": True, "until": now() + 900}
 
 @router.post("/admin/api/rebuild")
 def rebuild(req: Request):
