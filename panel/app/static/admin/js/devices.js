@@ -207,7 +207,7 @@ async function tokens(){const d=await api('/admin/api/tokens');const t=x=>x?new 
 $('#tkb').addEventListener('click',async e=>{const b=e.target.closest('button[data-tk]');if(!b)return;
  if(!confirm('Отозвать ключ? Этот RustDesk выйдет из аккаунта.'))return;await api('/admin/api/tokens/'+b.dataset.tk,{method:'DELETE',headers:H});tokens();toast('Отозвано')});
 $('#dlMe').addEventListener('click',()=>toast('Собираю установщик… Он подключит RustDesk к вашему аккаунту — не передавайте его другим'));
-async function users(){const d=await api('/admin/api/users');USERS=d.users;const t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
+async function users(){const d=await api('/admin/api/users');USERS=d.users;lockLoad();const t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
  await rolesLoad();
  $('#ub').innerHTML=USERS.map(u=>`<tr><td class="ck"><input type="checkbox" class="usel" value="${esc(u.username)}"></td><td class="id">${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${u.is_admin?'<span class="chip">администратор</span>':'<span class="chip">пользователь</span>'}${u.source=='ad'?'<span class="chip" title="Учётка из Active Directory: пароль и группы берутся из AD при каждом входе">AD</span>':''}${u.pin?(u.pin_locked?'<span class="chip w" title="5 неверных ПИН — вход через домен заблокирован до сброса">ПИН заблокирован</span>':'<span class="chip" title="Входит через домен (Kerberos) с ПИН">ПИН</span>'):''}</td>
  <td><button class="gpick" data-c="grp" data-u="${esc(u.username)}" title="Выбрать группы">${(u.groups||[]).map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}<span class="ar">▾</span></button></td><td>${roleSel('urole',u.username,u.role,true)}${(u.ad_roles||[]).map(r=>`<span class="chip" title="Из сопоставления групп AD">AD: ${esc(roleTitle(r))}</span>`).join('')}${u.can_connect||u.can_password?`<span class="chip w" title="Старые отдельные галочки: ${u.can_connect?'подключение ':''}${u.can_password?'пароли':''}">+ отдельные права</span>`:''}</td><td>${u.is_admin?'<span class="mut">все</span>':u.devices}</td><td>${t(u.last_login)}</td>
@@ -235,6 +235,13 @@ $('#uf').onsubmit=async e=>{e.preventDefault();
  if(!r.ok){let d={};try{d=await r.json()}catch(_){}toast(d.detail||('Ошибка '+r.status));return}
  const nm=$('#uName').value.trim(),pw=$('#uPw').value;$('#uf').reset();$('#uPw').placeholder='мин. 8 символов';toast('Сохранено');users();groups();
  if(pw)pwShow('Пароль: '+nm,'Сохранено. Проверьте раскладку и регистр при входе.',pw);uPwGen()};
+// ---- блокировки входа: после 8 неверных попыток адрес ждёт 15 минут; администратор может снять
+async function lockLoad(){let d;try{d=await api('/admin/api/lockouts')}catch(_){return}const b=$('#lockBox'),L=d.items||[];b.hidden=!L.length;if(!L.length){b.innerHTML='';return}
+ const m=s=>Math.max(1,Math.ceil(s/60))+' мин';
+ b.innerHTML='<div class="lr"><span>🔒 <b style="font-family:inherit">Блокировки входа</b> <span class="mut">— после '+L[0].limit+' неверных попыток вход с адреса закрыт на 15 минут</span></span><button type="button" class="p" data-lk="">Сбросить все</button></div>'
+  +L.map(x=>`<div class="lr"><b>${esc(x.ip)}</b>${x.user?`<span>логин: <b>${esc(x.user)}</b></span>`:''}<span class="mut">${x.kind} · попыток ${x.count}/${x.limit} · ${x.blocked?'<span style="color:var(--err)">заблокирован</span>, ещё '+m(x.ttl):'сброс через '+m(x.ttl)}</span><button type="button" data-lk="${esc(x.key)}">Сбросить</button></div>`).join('')}
+$('#lockBox').addEventListener('click',async e=>{const b=e.target.closest('button[data-lk]');if(!b)return;
+ const r=await fetch('/admin/api/lockouts/clear',{method:'POST',headers:H,body:JSON.stringify({key:b.dataset.lk})});toast(r.ok?'Блокировка снята':'Ошибка '+r.status);lockLoad()});
 async function uPwGen(){try{const d=await api('/admin/api/gen-password');$('#uPw').value=d.password}catch(_){}}
 function pwCopy(v){const ok=()=>toast('Скопировано');if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(v).then(ok,()=>{});else{const t=document.createElement('textarea');t.value=v;document.body.appendChild(t);t.select();try{document.execCommand('copy');ok()}catch(_){}t.remove()}}
 function pwShow(title,hint,pw){$('#pwshowT').textContent=title;$('#pwshowH').textContent=hint||'';$('#pwshowV').value=pw;$('#pwshow').classList.add('on');setTimeout(()=>$('#pwshowV').select(),50)}

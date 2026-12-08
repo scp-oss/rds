@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from rds.config import RDS_HOST
 from rds.db import db
 from rds.util import ID_RX, _jl, body_json, clip, now
-from rds.security import admin_log, csrf, make_cookie, sess_ttl, session_user, stepup, via_token
+from rds.security import admin_log, csrf, fail_clear, fail_list, make_cookie, sess_ttl, session_user, stepup, via_token
 from rds.users import USER_RX, gen_password, get_user, pw_check, pw_hash
 from rds.builder import server_key
 from rds.settings import power_cfg
@@ -107,6 +107,20 @@ def admin_user_pw_reset(name: str, req: Request):
         c.execute("delete from tokens where username=?", (name,))
     admin_log(session_user(req)["username"], req.client.host if req.client else "", "сброс пароля", name)
     return {"ok": True, "password": pw}
+
+@router.get("/admin/api/lockouts")
+def lockouts_get(req: Request):
+    """Блокировки входа: адреса с неудачными попытками за 15 минут (после 8 — вход с адреса закрыт на 15 минут)."""
+    admin_only(req); return {"items": fail_list()}
+
+@router.post("/admin/api/lockouts/clear")
+async def lockouts_clear(req: Request):
+    """Сброс блокировки (key — один адрес, без него — все). Без подтверждения 2FA: само подтверждение могло попасть под блокировку."""
+    admin_only(req); csrf(req); j = await body_json(req); key = str(j.get("key") or "")
+    keys = [key] if key else [x["key"] for x in fail_list()]
+    for k in keys: fail_clear(k)
+    admin_log(session_user(req)["username"], req.client.host if req.client else "", "сброс блокировки входа", ", ".join(keys)[:300] or "—")
+    return {"ok": True, "cleared": len(keys)}
 
 @router.post("/admin/api/me/password")
 async def me_password(req: Request):

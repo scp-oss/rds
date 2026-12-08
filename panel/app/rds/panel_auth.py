@@ -124,14 +124,14 @@ async def login(req: Request):
     if u == "PENDING": raise HTTPException(403, "Пароль верный, но доступ ещё не одобрен администратором панели")
     ok = u is not None
     if not ok:
-        fail_add(ip); time.sleep(1); raise HTTPException(403, "Неверный логин или пароль")
+        fail_add(ip, j.get("user")); time.sleep(1); raise HTTPException(403, "Неверный логин или пароль")
     if u["totp_on"]:
         if not str(j.get("otp") or "").strip():
             return JSONResponse({"detail": "Введите код из приложения-аутентификатора", "need_otp": True}, 401)
         st, rs = totp_verify(u, j.get("otp"))
         if rs is not None: return JSONResponse({"detail": resync_msg(rs), "need_otp": True, "resync": True}, 401)
         if not st:
-            fail_add(ip); time.sleep(1); return JSONResponse({"detail": "Неверный код", "need_otp": True}, 401)
+            fail_add(ip, j.get("user")); time.sleep(1); return JSONResponse({"detail": "Неверный код", "need_otp": True}, 401)
         with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
     fail_clear(ip)
     admin_log(u["username"], ip, "вход в панель" + (" (2FA)" if u["totp_on"] else ""))

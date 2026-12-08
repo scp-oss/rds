@@ -176,6 +176,7 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 #bellN{position:absolute;top:-2px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--acc);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
 #bell.crit #bellN{background:#dc2626}#bell.crit{animation:bellp 2s ease-in-out 3}@keyframes bellp{50%{transform:rotate(12deg)}}
 .pop{position:absolute;z-index:90;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.25);padding:8px;min-width:260px;max-width:min(420px,calc(100vw - 16px));max-height:70vh;overflow:auto}
+.lockb{border:1px solid var(--warn,#d97706);border-radius:10px;padding:8px 12px;margin:0 0 10px;display:grid;gap:6px}.lockb .lr{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.lockb .lr b{font-family:ui-monospace,Consolas,monospace}.lockb button{padding:4px 10px}
 .pwrow{display:flex;gap:6px;align-items:center}.pwrow input{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace}.pwrow button{padding:6px 9px}
 #bellPop{position:fixed;top:56px;right:12px;width:420px}
 .popH{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);padding:8px 6px 4px}

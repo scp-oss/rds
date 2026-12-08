@@ -75,7 +75,7 @@ async def me_elevate(req: Request):
     st, rs = totp_verify(u, j.get("code"))
     if rs is not None: raise HTTPException(409, resync_msg(rs))
     if not st:
-        fail_add(ip); time.sleep(1); admin_log(u["username"], ip, "подтверждение кодом", "", 0); raise HTTPException(400, "Неверный код")
+        fail_add(ip, u["username"]); time.sleep(1); admin_log(u["username"], ip, "подтверждение кодом", "", 0); raise HTTPException(400, "Неверный код")
     with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
     admin_log(u["username"], ip, "подтверждение кодом"); return {"ok": True, "until": now() + elev_ttl()}
 

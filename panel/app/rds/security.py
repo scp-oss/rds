@@ -37,12 +37,38 @@ def fail_count(ip):
     if v is not None or rds(): return int(v or 0)
     return len([t for t in FAILS.get(ip, []) if t > now() - 900])
 
-def fail_add(ip):
+FAIL_USERS = {}
+def fail_add(ip, user=""):
+    """Неудачная попытка с адреса ip (user — какой логин вводили: виден администратору в «Блокировках входа»)."""
+    user = str(user or "")[:64]
     if _rcall(lambda r: r.pipeline().incr("rds:fail:" + ip).expire("rds:fail:" + ip, 900).execute(), False) is False:
         FAILS[ip] = [t for t in FAILS.get(ip, []) if t > now() - 900] + [now()]
+    if user:
+        if _rcall(lambda r: r.setex("rds:failu:" + ip, 900, user), False) is False: FAIL_USERS[ip] = user
 
 def fail_clear(ip):
-    _rcall(lambda r: r.delete("rds:fail:" + ip)); FAILS.pop(ip, None)
+    _rcall(lambda r: r.delete("rds:fail:" + ip, "rds:failu:" + ip)); FAILS.pop(ip, None); FAIL_USERS.pop(ip, None)
+
+FAIL_LIMIT = 8   # входы, 2FA, Kerberos; приглашения (ключ inv:<ip>) — 20
+def fail_list():
+    """Адреса с неудачными попытками за 15 минут: [{key, ip, kind, count, limit, blocked, ttl, user}]."""
+    out = {}
+    def scan(r):
+        for k in r.scan_iter("rds:fail:*", count=500):
+            key = k[9:]; p = r.pipeline(); p.get(k); p.ttl(k); p.get("rds:failu:" + key); v, ttl, u = p.execute()
+            if v: out[key] = (int(v), max(int(ttl or 0), 0), u or "")
+        return True
+    if not _rcall(scan, False):
+        for key, ts in FAILS.items():
+            ts = [t for t in ts if t > now() - 900]
+            if ts: out[key] = (len(ts), max(900 - (now() - max(ts)), 0), FAIL_USERS.get(key, ""))
+    res = []
+    for key, (n, ttl, u) in out.items():
+        inv = key.startswith("inv:"); lim = 20 if inv else FAIL_LIMIT
+        res.append({"key": key, "ip": key[4:] if inv else key, "kind": "приглашение" if inv else "вход", "count": n, "limit": lim,
+                    "blocked": n >= lim, "ttl": ttl, "user": u})
+    res.sort(key=lambda x: (not x["blocked"], -x["count"]))
+    return res
 
 def mark_seen(i):
     """Отметка «в сети». Возвращает True, если пора записать last_seen в БД (не чаще раза в 20 с на устройство)."""

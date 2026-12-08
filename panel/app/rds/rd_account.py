@@ -52,7 +52,7 @@ async def api_login(req: Request):
     u = check_login(j.get("username"), j.get("password"))
     if u == "PENDING": return JSONResponse({"error": "Доступ ещё не одобрен администратором панели"}, 403)
     if not u:
-        fail_add(ip); time.sleep(1)
+        fail_add(ip, j.get("username")); time.sleep(1)
         return JSONResponse({"error": "Неверный логин или пароль"}, 401)
     fail_clear(ip)
     tok = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
