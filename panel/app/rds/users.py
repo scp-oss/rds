@@ -21,6 +21,14 @@ def pw_check(pw, stored):
     except ValueError:
         return False
 
+PW_ALPHA = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # без 0/O, 1/l/I
+def gen_password(n=14):
+    """Случайный пароль: строчные, заглавные и цифры (без похожих символов) — удобно продиктовать."""
+    import secrets
+    while True:
+        p = "".join(secrets.choice(PW_ALPHA) for _ in range(n))
+        if re.search(r"[a-z]", p) and re.search(r"[A-Z]", p) and re.search(r"[2-9]", p): return p
+
 USER_RX = re.compile(r"^[A-Za-z0-9._@-]{2,40}$")
 with db() as c:   # первый админ — из .env (ADMIN_USER / ADMIN_PASSWORD)
     if ADMIN_PASSWORD and not c.execute("select 1 from users").fetchone():

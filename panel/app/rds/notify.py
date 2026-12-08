@@ -24,6 +24,7 @@ def _disk_free(path):
 def notices_for(u):
     adm = bool(u["is_admin"]); out = []; t = now(); since = t - NOTICE_DAYS * 86400
     seen = int(setting("notice_seen_" + u["username"], "0") or 0)
+    cleared = int(setting("notice_cleared_" + u["username"], "0") or 0)
     with db() as c:
         if adm:
             for r in c.execute("select id, hostname, os, installed_at from devices where coalesce(source,'')<>'hbbs' and coalesce(installed_at,0)>? order by installed_at desc limit 30", (since,)):
@@ -67,6 +68,7 @@ def notices_for(u):
             if x.get("ok") is False or (x and int(x.get("checked") or 0) < t - (2 * cfg["backup_every_h"] + 1) * 3600):
                 out.append({"kind": "vault", "level": "crit", "ts": int(x.get("checked") or t), "title": "Хранилище копий недоступно: " + (v["name"] or v["host"]),
                             "text": (x.get("error") or "давно не было связи")[:200], "go": "sBk", "ref": str(v["id"])})
+    out = [n for n in out if n["level"] == "crit" or n["ts"] > cleared]   # «Очистить» убирает события; аварии видны, пока не устранены
     rank = {"crit": 0, "warn": 1, "info": 2}
     out.sort(key=lambda n: (rank[n["level"]], -n["ts"]))
     for n in out: n["unread"] = n["level"] == "crit" or n["ts"] > seen
@@ -80,6 +82,16 @@ def notices_get(req: Request):
 def notices_seen(req: Request):
     u = panel_user(req); csrf(req)
     with db() as c: c.execute("insert into settings(k, v) values(?, ?) on conflict(k) do update set v=excluded.v", ("notice_seen_" + u["username"], str(now())))
+    return {"ok": True}
+
+
+@router.post("/admin/api/notices/clear")
+def notices_clear(req: Request):
+    """Очистить уведомления: события до этого момента скрываются (аварии остаются, пока не устранены)."""
+    u = panel_user(req); csrf(req); t = str(now())
+    with db() as c:
+        for k in ("notice_cleared_", "notice_seen_"):
+            c.execute("insert into settings(k, v) values(?, ?) on conflict(k) do update set v=excluded.v", (k + u["username"], t))
     return {"ok": True}
 
 

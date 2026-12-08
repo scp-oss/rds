@@ -79,6 +79,19 @@ async function tfaOpen(){const c=$('#tfac');let s;try{s=await api('/admin/api/me
  else c.innerHTML='<h3>Двухфакторная защита</h3><p class="mut">Кроме пароля, при входе понадобится 6-значный код из приложения на телефоне. Даже если пароль украдут, без телефона в панель не войти.</p><button class="p" id="tfaGo" type="button">Включить</button>';
  c.insertAdjacentHTML('beforeend',await srvClock());$('#tfam').classList.add('on')}
 $('#tfaBtn').onclick=()=>{sideClose();tfaOpen()};
+// ---------------- смена своего пароля («Мой вход»)
+function mypwOpen(){const c=$('#mypwc');
+ if(ME&&ME.source=='ad'){c.innerHTML='<h3>Смена пароля</h3><p class="mut">Вы входите учётной записью Active Directory — пароль меняется в домене (Ctrl+Alt+Del → «Изменить пароль»), панель сразу примет новый.</p>';$('#mypwm').classList.add('on');return}
+ c.innerHTML='<h3>Смена пароля</h3><p class="mut">После смены другие входы в панель и в RustDesk под вашей учёткой завершатся — войдите там заново.</p><form class="adf" id="mypwf" autocomplete="off" style="display:grid;gap:10px"><input type="text" autocomplete="username" value="'+esc(ME?ME.username:'')+'" hidden>'
+  +'<label>Текущий пароль<input type="password" id="mypwOld" autocomplete="current-password" required></label>'
+  +'<label>Новый пароль<span class="pwrow"><input type="text" id="mypwNew" autocomplete="off" spellcheck="false" minlength="8" required placeholder="мин. 8 символов"><button type="button" id="mypwGen" title="Сгенерировать">🎲</button><button type="button" id="mypwCp" title="Копировать">📋</button></span></label>'
+  +'<button class="p" type="submit">Сменить пароль</button></form>';
+ $('#mypwGen').onclick=async()=>{try{$('#mypwNew').value=(await api('/admin/api/gen-password')).password}catch(_){}};$('#mypwCp').onclick=()=>{const v=$('#mypwNew').value;if(v)pwCopy(v)};
+ $('#mypwf').onsubmit=async e=>{e.preventDefault();const r=await fetch('/admin/api/me/password',{method:'POST',headers:H,body:JSON.stringify({old:$('#mypwOld').value,new:$('#mypwNew').value})});let d={};try{d=await r.json()}catch(_){}
+  if(!r.ok){toast(d.detail||('Ошибка '+r.status));return}c.innerHTML='<h3>Пароль изменён</h3><p class="mut">Новый пароль действует для панели и для входа в RustDesk.</p>'};
+ $('#mypwm').classList.add('on');setTimeout(()=>$('#mypwOld').focus(),50)}
+$('#mypwBtn').onclick=()=>{sideClose();setTimeout(mypwOpen,0)};   // после paneOff() из nav.js
+$('#mypwx').onclick=()=>$('#mypwm').classList.remove('on');
 $('#tfax').onclick=()=>$('#tfam').classList.remove('on');
 $('#tfac').addEventListener('click',async e=>{const c=$('#tfac');
  if(e.target.id=='tfaGo'){const r=await fetch('/admin/api/me/2fa/setup',{method:'POST',headers:H});const d=await r.json().catch(()=>({}));if(!r.ok){toast(d.detail||'Ошибка '+r.status);return}

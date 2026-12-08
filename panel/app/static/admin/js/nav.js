@@ -11,7 +11,7 @@ document.querySelectorAll('#nav .ng button').forEach(b=>{b.draggable=true;
  b.addEventListener('dragover',e=>{if(!navDrag||navDrag===b||navDrag.parentNode!==b.parentNode)return;e.preventDefault();const r=b.getBoundingClientRect(),after=e.clientY>r.top+r.height/2;b.parentNode.insertBefore(navDrag,after?b.nextSibling:b)});
  b.addEventListener('drop',e=>e.preventDefault())});
 navOrderApply();
-const PANES={alogBtn:'alogm',apitBtn:'apitm',tfaBtn:'tfam',clogBtn:'clogm',minvBtn:'minvm'};
+const PANES={alogBtn:'alogm',apitBtn:'apitm',tfaBtn:'tfam',mypwBtn:'mypwm',clogBtn:'clogm',minvBtn:'minvm'};
 for(const b in PANES){const m=$('#'+PANES[b]);m.classList.add('pane');const d=m.querySelector('[aria-modal]');if(d)d.removeAttribute('aria-modal');$('#col>main').appendChild(m)}
 // Окна, открываемые из разделов, — подстраницы рабочей области: путь «Раздел › название» в шапке,
 // назад/вперёд — история. Короткие подтверждения (выключение, обновление данных) и подключение — окнами.

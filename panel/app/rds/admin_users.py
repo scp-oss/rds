@@ -2,11 +2,12 @@
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from rds.config import RDS_HOST
 from rds.db import db
 from rds.util import ID_RX, _jl, body_json, clip, now
-from rds.security import csrf, session_user, stepup
-from rds.users import USER_RX, get_user, pw_hash
+from rds.security import admin_log, csrf, make_cookie, sess_ttl, session_user, stepup, via_token
+from rds.users import USER_RX, gen_password, get_user, pw_check, pw_hash
 from rds.builder import server_key
 from rds.settings import power_cfg
 from rds.panel_auth import admin_only, panel_user, perms
@@ -88,6 +89,45 @@ async def admin_user_save(req: Request):
                 c.execute("delete from tokens where username=?", (name,))
     return {"ok": True}
 
+@router.get("/admin/api/gen-password")
+def admin_gen_password(req: Request):
+    """Предложение пароля для формы «новый пользователь» (его можно поменять перед сохранением)."""
+    panel_user(req); return {"password": gen_password()}
+
+@router.post("/admin/api/users/{name}/pw-reset")
+def admin_user_pw_reset(name: str, req: Request):
+    """Сброс пароля администратором: новый случайный пароль показывается один раз; сессии и входы RustDesk завершаются."""
+    admin_only(req); csrf(req); stepup(req, "пользователь: сброс пароля")
+    u = get_user(name)
+    if not u: raise HTTPException(404, "Нет такого пользователя")
+    if (u["source"] or "local") == "ad": raise HTTPException(400, "Пароль пользователя из Active Directory меняется в AD")
+    pw = gen_password()
+    with db() as c:
+        c.execute("update users set pw_hash=?, sess_ver=coalesce(sess_ver,0)+1 where username=?", (pw_hash(pw), name))
+        c.execute("delete from tokens where username=?", (name,))
+    admin_log(session_user(req)["username"], req.client.host if req.client else "", "сброс пароля", name)
+    return {"ok": True, "password": pw}
+
+@router.post("/admin/api/me/password")
+async def me_password(req: Request):
+    """Смена своего пароля (раздел «Мой вход»): нужен текущий пароль; другие сессии и входы RustDesk завершаются."""
+    u = panel_user(req); csrf(req)
+    if via_token(req): raise HTTPException(403, "API-токеном пароль не меняется")
+    if (u["source"] or "local") == "ad": raise HTTPException(400, "Ваш пароль — из Active Directory, меняйте его в домене (Ctrl+Alt+Del → Сменить пароль)")
+    j = await body_json(req); old = str(j.get("old") or ""); new = str(j.get("new") or "")
+    ip = req.client.host if req.client else ""
+    if not pw_check(old, u["pw_hash"]):
+        admin_log(u["username"], ip, "смена своего пароля", "неверный текущий", 0); raise HTTPException(400, "Текущий пароль неверный")
+    if len(new) < 8: raise HTTPException(400, "Новый пароль — минимум 8 символов")
+    if new == old: raise HTTPException(400, "Новый пароль совпадает с текущим")
+    with db() as c:
+        c.execute("update users set pw_hash=?, sess_ver=coalesce(sess_ver,0)+1 where username=?", (pw_hash(new), u["username"]))
+        c.execute("delete from tokens where username=?", (u["username"],))
+    admin_log(u["username"], ip, "смена своего пароля")
+    r = JSONResponse({"ok": True})
+    r.set_cookie("rds_session", make_cookie(u["username"]), max_age=sess_ttl(), httponly=True, secure=True, samesite="strict")
+    return r
+
 @router.delete("/admin/api/users/{name}")
 def admin_user_delete(name: str, req: Request):
     admin_only(req); csrf(req); stepup(req, "пользователь: удаление")
@@ -104,6 +144,6 @@ def admin_me(req: Request):
     u = panel_user(req); p = perms(u)
     srv = {"rds": RDS_HOST, "key": server_key()} if p["connect"] else {"rds": "", "key": ""}
     pc = power_cfg()
-    return {"username": u["username"], "display_name": u["display_name"] or u["username"], "is_admin": bool(u["is_admin"]), "perms": p, "srv": srv,
+    return {"username": u["username"], "display_name": u["display_name"] or u["username"], "is_admin": bool(u["is_admin"]), "source": u["source"] or "local", "perms": p, "srv": srv,
             "power": {"shutdown_delay": pc["shutdown_delay"], "reboot_delay": pc["reboot_delay"]}}
 
