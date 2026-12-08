@@ -21,7 +21,7 @@ SK.loc=x=>(x.location||'').toLowerCase();SK.phone=x=>(x.phone||'').toLowerCase()
 function fldCell(x,k){if(x.source=='hbbs')return '';const v=x[k]||'',t={location:'Локация',phone:'Телефон'}[k];
  return CAN('edit')?`<button class="fpick" data-c="fld" data-k="${k}" data-id="${esc(x.id)}" title="${t}: выбрать из справочника или вписать новое">${v?esc(v):'<span class="mut">—</span>'} <span class="mut">✏️</span></button>`:(esc(v)||'<span class="mut">—</span>')}
 const COLS=[
- {k:'id',t:'ID',s:'id',cls:'idc',r:x=>`${x.source!='hbbs'?`<button class="star ${x.fav?'on':''}" data-c="fav" data-id="${esc(x.id)}" data-on="${x.fav?1:0}" title="${x.fav?'Убрать из избранного':'В избранное (наверх списка и метка «⭐ Избранное» в RustDesk)'}">${x.fav?'★':'☆'}</button>`:''}<span class="dot ${x.online?'on':''}"></span><span class="id cp" data-copy="${esc(x.id)}" title="Скопировать адрес для RustDesk: ID@сервер?key=…">${esc(x.id)}</span>${NEW.has(x.id)?'<span class="newb">новый</span>':''}`},
+ {k:'id',t:'ID',s:'id',cls:'idc',r:x=>`${x.source!='hbbs'?`<button class="star ${x.fav?'on':''}" data-c="fav" data-id="${esc(x.id)}" data-on="${x.fav?1:0}" title="${x.fav?'Убрать из избранного':'В избранное (наверх списка и метка «⭐ Избранное» в RustDesk)'}">${x.fav?'★':'☆'}</button>`:''}<span class="id cp" data-copy="${esc(x.id)}" title="Скопировать адрес для RustDesk: ID@сервер?key=…">${esc(x.id)}</span>${NEW.has(x.id)?'<span class="newb">новый</span>':''}`},
  {k:'host',t:'Компьютер',s:'host',r:x=>esc(x.hostname)||'<span class="mut">—</span>'},
  {k:'user',t:'Пользователь',s:'user',r:userCell},
  {k:'loc',t:'Локация',s:'loc',r:x=>fldCell(x,'location')},
@@ -32,7 +32,7 @@ const COLS=[
  {k:'hw',t:'Железо',vis:()=>CAN('hw'),r:x=>x.source!='hbbs'?`<button class="hwb" data-c="hw" data-id="${esc(x.id)}" title="Железо, сеть, принтеры, пользователи">Hardware${x.hw_changed?' <span class="chip w" title="Железо менялось за последние 14 дней">изменено</span>':''}</button>`:''},
  {k:'acc',t:'Доступ',s:'acc',r:accCell},
  {k:'grp',t:'Группа',s:'grp',r:x=>x.source=='hbbs'?'':(CAN('groups')?`<button class="gpick" data-c="dgrp" data-id="${esc(x.id)}" title="Выбрать группы компьютера (можно несколько)">${grpChips(x.groups)}<span class="ar">▾</span></button>`:grpChips(x.groups))+(x.owner?`<div class="mut">👤 ${esc(x.owner)}</div>`:'')},
- {k:'last',t:'Последний раз',s:'last',r:x=>x.online?'в сети':ago(x.last_seen||x.installed_at)+(x.source=='hbbs'&&x.created_at?'<div class="mut">с '+esc(x.created_at.slice(0,10))+'</div>':'')},
+ {k:'last',t:'Последний раз',s:'last',r:x=>x.online?'<span class="dot on"></span>в сети':'<span class="dot"></span>'+ago(x.last_seen||x.installed_at)+(x.source=='hbbs'&&x.created_at?'<div class="mut">с '+esc(x.created_at.slice(0,10))+'</div>':'')},
  {k:'note',t:'Заметка',s:'note',r:x=>CAN('edit')?`<input class="note" data-id="${esc(x.id)}" value="${esc(x.note)}" placeholder="—">`:(esc(x.note)||'<span class="mut">—</span>')},
  {k:'ctl',t:'Управление',vis:()=>CAN('power'),r:x=>pwCell(x)},
  {k:'conn',t:'Подключение',vis:()=>!!(ME.perms&&(ME.perms.connect||ME.perms.password)),r:connCell},
