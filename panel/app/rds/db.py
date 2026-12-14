@@ -122,4 +122,20 @@ with db() as c:
     c.execute("alter table sw_packages add column if not exists post_script text default ''")
     c.execute("create index if not exists audit_ts on audit(ts)")
     c.execute("create index if not exists tokens_user on tokens(username)")
+    # 1.0.13: личные права пользователя (в дополнение к шаблонам)
+    c.execute("alter table users add column if not exists perms text default '[]'")
+    # 1.0.13: личные коды приглашений — у каждого пользователя свой код на каждую группу; по нему видно, кто пригласил ПК
+    c.execute("create table if not exists invites(code text primary key, group_name text, username text, created_at bigint)")
+    c.execute("create index if not exists invites_gu on invites(group_name, username)")
+    for col in ("invited_by", "invited_via"): c.execute(f"alter table devices add column if not exists {col} text default ''")
+    c.execute("alter table devices add column if not exists invited_at bigint default 0")
+    # 1.0.13: «Отозвать привязку» — агент ПК отклоняется (и своим старым ключом, и общим токеном), пока администратор не разрешит привязку
+    c.execute("alter table devices add column if not exists agent_revoked int default 0")
+    # 1.0.13: админы групп и права внутри группы (действуют только на ПК этой группы); отдельные таблицы —
+    # правка состава группы (delete+insert в user_groups) их не стирает, действуют, пока пользователь в группе
+    c.execute("create table if not exists group_admins(username text, group_name text, primary key(username, group_name))")
+    c.execute("create table if not exists group_perms(username text, group_name text, perms text default '[]', primary key(username, group_name))")
+    c.execute("alter table group_perms add column if not exists role text default ''")        # шаблон в группе (выдаёт админ группы)
+    c.execute("alter table group_perms add column if not exists until bigint default 0")      # срок: 0 — бессрочно
+    c.execute("alter table users add column if not exists perms_until bigint default 0")      # срок личных прав
 

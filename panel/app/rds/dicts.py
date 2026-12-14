@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from rds.db import db
 from rds.util import body_json, clip
 from rds.security import _ip, admin_log, csrf
-from rds.panel_auth import need_perm, panel_user
+from rds.panel_auth import need_perm, panel_user, perm_devices, perms
 from rds.groups import visible_devices
 
 router = APIRouter()
@@ -38,6 +38,8 @@ async def dicts_edit(kind: str, req: Request):
     """Справочник: add — добавить значение, rename — переименовать (и у всех ПК), delete — убрать из списка (у ПК значение остаётся)."""
     u = need_perm(req, "edit"); csrf(req); kind = dict_kind(kind); j = await body_json(req)
     op, v, to = str(j.get("op") or ""), dict_val(j.get("value")), dict_val(j.get("to"))
+    if op in ("rename", "delete") and not u["is_admin"] and not perms(u).get("edit"):   # меняет значение у всех ПК — право на всё, не по группе
+        raise HTTPException(403, "Переименовать или удалить значение справочника может только тот, у кого право «Заметка» на все свои ПК")
     if not v: raise HTTPException(400, "Пустое значение")
     with db() as c:
         if op == "add": dict_add(c, kind, v)
@@ -66,7 +68,7 @@ async def devices_field_bulk(req: Request):
     u = need_perm(req, "edit"); csrf(req); j = await body_json(req)
     kind = dict_kind(str(j.get("kind") or "")); v = dict_val(j.get("value"))
     ids = [str(x) for x in (j.get("ids") or [])][:5000]
-    vis = None if u["is_admin"] else {d["id"] for d in visible_devices(u)}
+    vis = perm_devices(u, "edit")
     ids = [x for x in ids if vis is None or x in vis]
     with db() as c:
         dict_add(c, kind, v)

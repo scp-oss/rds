@@ -194,3 +194,17 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 @media (max-width:900px){.rgrid{grid-template-columns:minmax(0,1fr)}.rcols{position:static;max-height:none}}
 .dlist{display:flex;flex-direction:column;gap:4px;margin:6px 0}.dlist .di{display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:8px}.dlist .di:hover{background:var(--chip)}.dlist .di span{flex:1}.dlist .di button{padding:2px 8px;font-size:12px}
 .dadd{display:flex;gap:8px}.dadd input{flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+
+/* 1.0.13: «Настройки» — список разделов в рабочей области */
+.setlist{display:flex;flex-direction:column;gap:6px;max-width:720px}
+.setli{display:flex;align-items:center;gap:14px;text-align:left;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
+.setli:hover{border-color:var(--acc)}
+.setli i{font-style:normal;font-size:20px;width:28px;text-align:center;flex:none}
+.setli span{flex:1;min-width:0}.setli b{display:block;font-weight:600}.setli small{display:block;color:var(--mut,#888);font-size:12px;margin-top:2px}
+.setli em{font-style:normal;color:var(--mut,#888);font-size:20px}
+/* 1.0.13: личные права пользователя */
+.uprm{margin-left:4px;font-size:12px;padding:3px 8px}
+.uperm{padding:6px 4px}.upg{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 14px}
+.upi{display:grid;grid-template-columns:auto 1fr;align-items:start;column-gap:8px;font-size:13px;line-height:1.35;padding:2px 0}.upi input{margin:2px 0 0}.upi small{display:block;font-size:11px}
+#ttlBox #crumb[hidden]{display:none}   /* 1.0.13: правило выше перебивало hidden — пустая «›» была видна на всех страницах */
+.gpp{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 12px}.gpt td{vertical-align:top}

@@ -55,13 +55,20 @@ async def register(req: Request):
     # установка по ссылке rd01/#группа: метка из установщика, иначе — по IP, с которого скачали пакет
     gb = re.sub(r"[^A-Za-z0-9_-]", "", str(j.get("group_b64") or ""))[:200]; grp = None
     if gb:
-        try: grp = pub_group(base64.urlsafe_b64decode(gb + "=" * (-len(gb) % 4)).decode("utf-8"))
+        try: grp = pub_target(base64.urlsafe_b64decode(gb + "=" * (-len(gb) % 4)).decode("utf-8"))
         except Exception: grp = None
     if not gb: grp = dl_group_for([req_ip(req), ip_ok(str(j.get("ext_ip") or ""))])   # метки нет — .deb/.pkg, скачанный по ссылке
+    t, grp = grp, (grp or {}).get("group")
     if grp:
         with db() as c:
             cur = [r[0] for r in c.execute("select group_name from device_groups where id=?", (i,))]
             if grp not in cur: set_dev_groups(i, cur + [grp], c)
+            # 1.0.13: кто пригласил — личный код (i-…); общая ссылка/код группы — «#группа»; первое приглашение не перезаписывается
+            via = t["key"] if t["by"] else "#" + t["key"]
+            r = c.execute("select coalesce(invited_by,''), coalesce(invited_via,'') from devices where id=?", (i,)).fetchone()
+            if r and not r[0] and (t["by"] or not r[1]):
+                c.execute("update devices set invited_by=?, invited_via=?, invited_at=? where id=?", (t["by"], via, now(), i))
+        if t["by"]: admin_log(t["by"], req_ip(req), "ПК установлен по приглашению", f"{i} → {grp}")
     return {"ok": True, "group": grp or ""}
 
 @router.post("/api/rds/hwinfo")
@@ -146,18 +153,19 @@ def agent_auth(j, bind=False):
     if not ID_RX.match(i): raise HTTPException(400, "bad id")
     ak = str(j.get("akey") or "")
     rebind_by_key(i, ak)   # тот же ПК пришёл с новым ID — сначала перенести запись
-    with db() as c: r = c.execute("select agent_key_sha, agent_bind_until from devices where id=?", (i,)).fetchone()
+    with db() as c: r = c.execute("select agent_key_sha, agent_bind_until, coalesce(agent_revoked,0) as agent_revoked from devices where id=?", (i,)).fetchone()
     if r and r["agent_key_sha"]:
         if ak and hmac.compare_digest(_ak_sha(ak), r["agent_key_sha"]): return i, None
         print(f"[agent] {i}: неверный ключ агента", flush=True); raise HTTPException(403, "bad agent key")
     if not REG_TOKEN or not hmac.compare_digest(str(j.get("token", "")), REG_TOKEN): raise HTTPException(403)
     if not r: return i, None
     open_win = int(r["agent_bind_until"] or 0) > now()
+    if r["agent_revoked"] and not open_win: raise HTTPException(403, "agent revoked")   # привязку отозвал администратор
     if agent_strict() and not open_win: raise HTTPException(403, "agent not bound")
     if bind and j.get("ak") in (1, True, "1", "true"):
         k = secrets_token(32)
         with db() as c:
-            n = c.execute("update devices set agent_key_sha=?, agent_key_at=?, agent_bind_until='' where id=? and coalesce(agent_key_sha,'')=''",
+            n = c.execute("update devices set agent_key_sha=?, agent_key_at=?, agent_bind_until='', agent_revoked=0 where id=? and coalesce(agent_key_sha,'')=''",
                           (_ak_sha(k), str(now()), i)).rowcount
         if n: print(f"[agent] {i}: агент привязан (выдан ключ)", flush=True); return i, k
         raise HTTPException(403, "bad agent key")   # параллельный запрос успел привязать
@@ -216,7 +224,7 @@ async def rds_cmdresult(req: Request):
 def _link():
     """Имена из модулей, которые загружаются позже этого (нужны только при вызове функций).
     Вызывается из main.py, когда загружены все модули: так нет круговых импортов."""
-    global _learn_names, _next_job, ad_person, dl_group_for, pub_group, req_ip
-    from rds.invite import dl_group_for, pub_group, req_ip
+    global _learn_names, _next_job, ad_person, dl_group_for, pub_target, req_ip
+    from rds.invite import dl_group_for, pub_target, req_ip
     from rds.devices import ad_person
     from rds.software import _learn_names, _next_job

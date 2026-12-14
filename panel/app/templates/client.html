@@ -559,8 +559,22 @@
   // Ссылка rd01…/#office — установщики с этой страницы сразу кладут компьютер в группу «office»
   // (группа должна уже быть в панели; регистр не важен). В адрес — строчными: так команду можно набрать через KVM.
   function pageGroup() { let g = ''; try { g = decodeURIComponent(location.hash.slice(1)); } catch (e) { g = location.hash.slice(1); } return g.replace(/[\x00-\x1f<>]/g, '').trim().slice(0, 60); }
-  let GROUP = pageGroup();
-  function gp() { return GROUP ? '/' + encodeURIComponent(GROUP.toLowerCase()) : ''; }
+  // 1.0.13: личная ссылка rd01…/#i-123456 — в пути установщиков идёт сам ключ (по нему панель узнаёт, кто пригласил),
+  // а на странице показывается имя группы (сервер отдаёт его по коду)
+  const INV_KEY = /^i-[0-9]{4,8}$/i;
+  let GROUP = pageGroup(), GKEY = GROUP;
+  if (INV_KEY.test(GROUP)) GROUP = '…';
+  function gp() { return GKEY ? '/' + encodeURIComponent(GKEY.toLowerCase()) : ''; }
+  async function resolveKey(k) {
+    GKEY = k; GROUP = '…';
+    try {
+      const r = await fetch('/api/invite/' + encodeURIComponent(k.slice(2)), { cache: 'no-store' });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.group) { GROUP = d.group; GKEY = d.key || k; }
+      else { GROUP = ''; GKEY = ''; const m = document.getElementById('invMsg'); if (m) { m.hidden = false; m.classList.add('bad'); m.textContent = r.status === 429 ? (d.detail || 'Слишком много попыток') : 'Ссылка приглашения больше не действует — попросите новую'; } }
+    } catch (e) { GROUP = ''; GKEY = ''; }
+    if (typeof updateUI === 'function' && typeof currentOS !== 'undefined') updateUI(currentOS);
+  }
 
   const ua = navigator.userAgent.toLowerCase();
   const plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
@@ -711,7 +725,7 @@
     }
   }
   document.getElementById('grpClear').addEventListener('click', () => {
-    GROUP = ''; GROUP_SUB = ''; history.replaceState(null, '', location.pathname + location.search); updateUI(currentOS);
+    GROUP = ''; GKEY = ''; GROUP_SUB = ''; history.replaceState(null, '', location.pathname + location.search); updateUI(currentOS);
     document.getElementById('invCode').focus();
   });
   // после 3 неверных кодов сервер включает паузу (429 + Retry-After) — кнопка ждёт с обратным отсчётом
@@ -737,7 +751,7 @@
       const d = await r.json().catch(() => ({}));
       if (r.status === 429) { invCooldown(+(r.headers.get('Retry-After') || 60), d.detail); return; }
       if (!r.ok) { msg.classList.add('bad'); msg.textContent = d.detail || ('Ошибка ' + r.status); return; }
-      GROUP = d.group; location.hash = encodeURIComponent(d.group); updateUI(currentOS);
+      GROUP = d.group; GKEY = d.key || d.group; location.hash = encodeURIComponent(GKEY); updateUI(currentOS);
       document.getElementById('invCode').value = '';
       // сразу скачиваем установщик для этой системы (на телефонах — только ссылка на магазин, без перехода)
       const cfg = configs[currentOS];
@@ -753,7 +767,8 @@
     } catch (err) { msg.classList.add('bad'); msg.textContent = 'Нет связи с сервером — попробуйте ещё раз'; }
   });
   // сменили #группу в адресной строке — пересобрать ссылки и команды (пустой # от кнопок группу не сбрасывает)
-  window.addEventListener('hashchange', () => { const g = pageGroup(); if (g && g !== GROUP) { GROUP = g; GROUP_SUB = ""; updateUI(currentOS); } });
+  window.addEventListener('hashchange', () => { const g = pageGroup(); if (g && g !== GKEY) { GROUP_SUB = ""; if (INV_KEY.test(g)) { resolveKey(g); return; } GROUP = g; GKEY = g; updateUI(currentOS); } });
+  if (INV_KEY.test(GKEY)) resolveKey(GKEY);
 
   function updateOtherLinks() {
     osLinks.forEach(link => {

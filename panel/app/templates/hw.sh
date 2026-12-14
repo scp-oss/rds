@@ -169,16 +169,23 @@ software() {
   TAB=$(printf '\t')
   { if [ "$(uname -s)" = Darwin ]; then
       for a in /Applications/*.app; do [ -d "$a" ] || continue
-        printf '%s\t%s\n' "$(basename "$a" .app)" "$(defaults read "$a/Contents/Info" CFBundleShortVersionString 2>/dev/null)"; done
+        printf '%s\t%s\t%s\n' "$(basename "$a" .app)" "$(defaults read "$a/Contents/Info" CFBundleShortVersionString 2>/dev/null)" "$(stat -f %Sm -t %Y-%m-%d "$a" 2>/dev/null)"; done
     elif command -v apt-mark >/dev/null 2>&1; then
       apt-mark showmanual 2>/dev/null | sort > /tmp/rds-m.$$
-      dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null | sort | join -t "$TAB" /tmp/rds-m.$$ - 2>/dev/null; rm -f /tmp/rds-m.$$
+      # дата установки — время файла списка пакета в /var/lib/dpkg/info (меняется при установке и обновлении)
+      dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null | sort | join -t "$TAB" /tmp/rds-m.$$ - 2>/dev/null | while IFS="$TAB" read -r p v; do
+        f=/var/lib/dpkg/info/$p.list; [ -f "$f" ] || f=$(ls /var/lib/dpkg/info/"$p":*.list 2>/dev/null | head -n 1)
+        d=""; [ -n "$f" ] && [ -f "$f" ] && d=$(date -d "@$(stat -c %Y "$f")" +%Y-%m-%d 2>/dev/null)
+        printf '%s\t%s\t%s\n' "$p" "$v" "$d"; done; rm -f /tmp/rds-m.$$
     elif command -v pacman >/dev/null 2>&1; then pacman -Qe 2>/dev/null | tr ' ' '\t'
-    elif command -v dnf >/dev/null 2>&1; then timeout 60 dnf repoquery --userinstalled --qf '%{name}\t%{version}' 2>/dev/null
-    elif command -v rpm >/dev/null 2>&1; then rpm -qa --qf '%{NAME}\t%{VERSION}\n' 2>/dev/null; fi
+    elif command -v dnf >/dev/null 2>&1; then rpm -qa --qf '%{NAME}\t%{INSTALLTIME}\n' > /tmp/rds-t.$$ 2>/dev/null
+      timeout 60 dnf repoquery --userinstalled --qf '%{name}\t%{version}\n' 2>/dev/null | awk -F'\t' 'NR==FNR{t[$1]=$2;next}{print $1"\t"$2"\t"t[$1]}' /tmp/rds-t.$$ - |
+        while IFS="$TAB" read -r p v t; do d=""; [ -n "$t" ] && d=$(date -d "@$t" +%Y-%m-%d 2>/dev/null); printf '%s\t%s\t%s\n' "$p" "$v" "$d"; done; rm -f /tmp/rds-t.$$
+    elif command -v rpm >/dev/null 2>&1; then rpm -qa --qf '%{NAME}\t%{VERSION}\t%{INSTALLTIME}\n' 2>/dev/null | while IFS="$TAB" read -r p v t; do
+        printf '%s\t%s\t%s\n' "$p" "$v" "$(date -d "@$t" +%Y-%m-%d 2>/dev/null)"; done; fi
     command -v flatpak >/dev/null 2>&1 && flatpak list --app --columns=name,version 2>/dev/null
     command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | awk 'NR>1{print $1"\t"$2}'
-  } | awk -F'\t' 'NF>=1 && $1!="" && n<500 {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s{\"n\":\"%s\",\"v\":\"%s\"}", (n++?",":"["), $1, $2} END{printf "%s", (n?"]":"[]")}'
+  } | awk -F'\t' 'NF>=1 && $1!="" && n<500 {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); d=($3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)?$3:""; printf "%s{\"n\":\"%s\",\"v\":\"%s\",\"d\":\"%s\"}", (n++?",":"["), $1, $2, d} END{printf "%s", (n?"]":"[]")}'
 }
 # принтеры CUPS (Linux и macOS): lpstat -v → «device for ИМЯ: uri»
 printers() {

@@ -26,7 +26,11 @@ def admin_ad_get(req: Request):
 
 @router.post("/admin/api/ad")
 async def admin_ad_save(req: Request):
-    admin_only(req); csrf(req); stepup(req, "настройки AD"); j = await body_json(req)
+    admin_only(req); csrf(req); j = await body_json(req)
+    from rds.panel_auth import need_master
+    from rds.ad import ad_cfg
+    if "admin_group" in j and clip(j["admin_group"], 300) != ad_cfg().get("admin_group", ""): need_master(req, "Менять группу администраторов AD")
+    stepup(req, "настройки AD")
     with db() as c:
         for k in AD_KEYS:
             if k not in j: continue
@@ -160,6 +164,9 @@ async def admin_ad_map_save(req: Request):
     if not ag: raise HTTPException(400, "Нужно имя группы AD")
     if role and role not in roles_all(): raise HTTPException(400, "Нет такого шаблона")
     if not pg and not role: raise HTTPException(400, "Укажите группы ПК и/или шаблон")
+    from rds.panel_auth import need_master
+    with db() as c: old = c.execute("select role from ad_maps where id=?", (int(j.get("id") or 0),)).fetchone()
+    if role == "admin" or (old and old["role"] == "admin"): need_master(req, "Назначать администраторов из домена")
     with db() as c:
         if j.get("id"):
             if not c.execute("update ad_maps set ad_group=?, panel_groups=?, role=? where id=?", (ag, json.dumps(pg, ensure_ascii=False), role, int(j["id"]))).rowcount: raise HTTPException(404)
@@ -170,7 +177,11 @@ async def admin_ad_map_save(req: Request):
 
 @router.delete("/admin/api/ad/maps/{mid}")
 def admin_ad_map_delete(mid: int, req: Request):
-    admin_only(req); csrf(req); stepup(req, "сопоставление групп AD: удаление")
+    admin_only(req); csrf(req)
+    from rds.panel_auth import need_master
+    with db() as c: old = c.execute("select role from ad_maps where id=?", (mid,)).fetchone()
+    if old and old["role"] == "admin": need_master(req, "Снимать администраторов из домена")
+    stepup(req, "сопоставление групп AD: удаление")
     with db() as c:
         if not c.execute("delete from ad_maps where id=?", (mid,)).rowcount: raise HTTPException(404)
     return {"ok": True}
@@ -186,6 +197,8 @@ async def admin_ad_pending(name: str, req: Request):
             c.execute("delete from ad_pending where username=?", (name,)); return {"ok": True}
         role = str(j.get("role") or ""); groups = clean_groups(j.get("groups") or [])
         if role and role not in roles_all(): raise HTTPException(400, "Нет такого шаблона")
+        if role == "admin":
+            from rds.panel_auth import need_master; need_master(req, "Назначать администраторов")
         if not role and not groups: raise HTTPException(400, "Выберите шаблон и/или группы ПК")
         ex = c.execute("select source from users where username=?", (name,)).fetchone()
         if ex and (ex["source"] or "local") != "ad": raise HTTPException(400, "Есть локальный пользователь с таким логином")

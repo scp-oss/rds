@@ -206,7 +206,8 @@ async def admin_krb_set(req: Request):
 
 @router.post("/admin/api/users/{name}/pin/reset")
 def admin_pin_reset(name: str, req: Request):
-    admin_only(req); csrf(req); stepup(req, "сброс ПИН")
+    from rds.panel_auth import guard_admin_target
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "сброс ПИН")
     with db() as c:
         if not c.execute("select 1 from users where username=?", (name,)).fetchone(): raise HTTPException(404)
         c.execute("update users set pin_hash='', pin_fails=0, pin_set_at=0 where username=?", (name,))

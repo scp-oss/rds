@@ -87,7 +87,7 @@ async def admin_settings_set(req: Request):
         if v not in INVITE_LENS: raise HTTPException(400, "Длина кода приглашения: 4, 6 или 8 цифр")
         if v != invite_len():   # новая длина — все коды заменяются (выдаются заново при открытии «Приглашения»)
             upd["invite_len"] = str(v)
-            with db() as c: c.execute("update groups set invite=''")
+            with db() as c: c.execute("update groups set invite=''"); c.execute("delete from invites")
     for k, (_, lo, hi, _, msg) in TIME_KEYS.items():
         if k in j:
             try: v = int(j.get(k))

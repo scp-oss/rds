@@ -105,6 +105,8 @@ async def admin_group_save(req: Request):
             c.execute("update user_groups set group_name=? where group_name=?", (name, old))
             c.execute("update device_groups set group_name=? where group_name=?", (name, old))
             c.execute("update devices set group_name=? where group_name=?", (name, old))
+            c.execute("update invites set group_name=? where group_name=?", (name, old))
+            for t in ("group_admins", "group_perms"): c.execute(f"update {t} set group_name=? where group_name=?", (name, old))
         elif c.execute("select 1 from groups where name=?", (name,)).fetchone():
             c.execute("update groups set note=? where name=?", (note, name))
         else:
@@ -117,6 +119,8 @@ def admin_group_delete(name: str, req: Request):
     with db() as c:
         c.execute("delete from groups where name=?", (name,))
         c.execute("delete from user_groups where group_name=?", (name,))
+        c.execute("delete from invites where group_name=?", (name,))
+        for t in ("group_admins", "group_perms"): c.execute(f"delete from {t} where group_name=?", (name,))
         c.execute("delete from device_groups where group_name=?", (name,)); sync_primary_group(c)
     return {"ok": True}
 

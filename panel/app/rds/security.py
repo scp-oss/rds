@@ -117,6 +117,9 @@ def api_token_user(req, tok):
             raise HTTPException(403, "API-токен только для привязки агентов" if t["scope"] == "bind" else "API-токен только для чтения")
     u = get_user(t["username"])
     if not u: return None
+    if not u["is_admin"]:   # 1.0.13: токены обычных пользователей — пока у них есть право «API-токены»
+        from rds.panel_auth import perms
+        if not perms(u).get("api"): return None
     req.state.api_token = {"id": t["id"], "scope": t["scope"], "prefix": t["prefix"]}
     if now() - int(t["last_used"] or 0) > 60:
         with db() as c: c.execute("update api_tokens set last_used=?, last_ip=? where id=?", (now(), _ip(req), t["id"]))

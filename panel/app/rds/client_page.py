@@ -11,7 +11,7 @@ from rds.config import ADMIN_HOST, API_URL, CACHE, CLIENT_URL, D, DIST, RDS_HOST
 from rds.security import host, is_admin_host, is_client_host
 from rds.builder import OFFICIAL, STATE, config_string, current_version, render, server_key
 from rds.panel_auth import admin_page
-from rds.invite import GROUP_MARK, STATIC, group_b64, pub_group, remember_dl_group
+from rds.invite import GROUP_MARK, STATIC, group_b64, pub_target, remember_dl_group
 
 router = APIRouter()
 
@@ -67,7 +67,7 @@ def download_group(kind: str, group: str, req: Request, master: int = 1):
 @router.get("/download/{kind}")
 def download(kind: str, req: Request, master: int = 1, group: str = ""):
     client_only(req)
-    g = pub_group(group) if group else None
+    t = pub_target(group) if group else None; g = t["key"] if t else None   # ключ: имя группы или i-<личный код>
     if g and kind in ("deb", "mac"): remember_dl_group(req, g)   # готовые пакеты — метку не вписать, привязка по IP
     sfx = "" if master else "-OTP"; v = STATE["version"] or current_version() or "0"
     names = {"windows": f"RustDesk-Setup{sfx}.exe", "mac": f"RustDesk-Setup{sfx}.dmg",
@@ -119,7 +119,7 @@ def mac_sh_group(group: str, req: Request, master: int = 1): return mac_sh(req, 
 
 @router.get("/mac.sh")
 def mac_sh(req: Request, master: int = 1, group: str = ""):
-    client_only(req); g = pub_group(group) if group else None
+    client_only(req); t = pub_target(group) if group else None; g = t["key"] if t else None
     return PlainTextResponse(render("mac.sh", bool(master), group=g or ""), headers={"Cache-Control": "no-store"})
 
 @router.get("/linux.sh/{group}")
@@ -128,7 +128,7 @@ def linux_sh_group(group: str, req: Request, master: int = 1): return linux_sh(r
 @router.get("/linux.sh")
 def linux_sh(req: Request, master: int = 1, group: str = ""):
     """Универсальный установщик: Debian/Ubuntu/Astra, RHEL/CentOS/Fedora/РЕД ОС, SUSE, ALT, Arch; x86_64/aarch64/armv7."""
-    client_only(req); g = (pub_group(group) if group else None) or ""
+    client_only(req); t = pub_target(group) if group else None; g = t["key"] if t else ""
     head = render("linux.sh", bool(master), group=g)
     body = render("linux-setup.sh", bool(master), group=g).split("\n", 3)[3]   # без shebang и комментариев
     return PlainTextResponse(head + "set +e\n" + body, headers={"Cache-Control": "no-store"})

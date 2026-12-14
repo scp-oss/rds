@@ -8,7 +8,7 @@ $('#gb').addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.classList.co
 function invRow(tr,d){tr.nextElementSibling?.classList.contains('invrow')&&tr.nextElementSibling.remove();const r=document.createElement('tr');r.className='invrow';r.dataset.n=d.group;
  r.innerHTML=`<td colspan="6"><div class="inv"><span class="mut">Ссылка</span> <code>${esc(d.link)}</code><button data-g="invcp" data-v="${esc(d.link)}">Копировать</button>
  <span class="mut">Код</span> <code class="invc">${esc(d.code)}</code><button data-g="invcp" data-v="${esc(d.code)}">Копировать</button><button data-g="invnew" data-n="${esc(d.group)}">Новый код</button>
- <div class="mut invh">Кто установит RustDesk по этой ссылке или введёт код на ${esc(d.link.split('/#')[0].replace(/^https?:\/\//,''))}, сразу попадёт в группу «${esc(d.group)}». Новый код — старый перестаёт работать (ссылка остаётся).</div></div></td>`;
+ <div class="mut invh">Кто установит RustDesk по этой ссылке или введёт код на ${esc(d.link.split('/#')[0].replace(/^https?:\/\//,''))}, сразу попадёт в группу «${esc(d.group)}», а в «Устройствах» в столбце «Пригласил» будет ваше имя. Ссылка и код — ваши личные; у других пользователей свои. Новый код — старая ссылка и код перестают работать.${d.shared_code?' <b>У группы ещё действует общий код (до 1.0.13) — «Новый код» отключит и его.</b>':''}</div></div></td>`;
  tr.after(r)}
 $('#gb').addEventListener('click',async e=>{const b=e.target.closest('button[data-g]');if(!b)return;const n=b.dataset.n,g=GITEMS.find(x=>x.name==n)||{};
  if(b.dataset.g=='inv'){const tr=b.closest('tr'),nx=tr.nextElementSibling;if(nx&&nx.classList.contains('invrow')){nx.remove();return}
@@ -46,7 +46,7 @@ function gmHide(){if($('#gm').hidden)return;$('#gm').hidden=true;$('#grpMain').h
 function crumbSet(n,grp){$('#crumb').hidden=!n;$('#crumbG').textContent=n||'';$('#ttlBox').classList.toggle('crumbs',!!n);if(n)document.title='RDS · '+(grp?'группа '+n:n)}
 // к списку групп: если пришли из списка — шаг назад по истории, иначе новый шаг
 const gmClose=()=>{const st=history.state||{};if(st.g&&NAVI>0&&NAVPREV=='grp')history.back();else{gmHide();navPush({tab:'grp'});grpTab()}};
-$('#gmCancel').onclick=gmClose;$('#ttl').onclick=()=>{if(SUBOPEN){$('#'+SUBOPEN).classList.remove('on');return}if(!$('#crumb').hidden)gmClose()};
+$('#gmCancel').onclick=gmClose;$('#ttl').onclick=()=>{if(SUBOPEN){$('#'+SUBOPEN).classList.remove('on');return}if(typeof SETSEC!='undefined'&&SETSEC){$('#setBtn').click();return}if(!$('#crumb').hidden)gmClose()};
 $('#gmSave').onclick=async()=>{const users=[...GSEL.u].filter(([k,v])=>v).map(([k])=>k),devices=[...GSEL.d].filter(([k,v])=>v).map(([k])=>k);
  const r=await api('/admin/api/groups/'+encodeURIComponent(GM)+'/members',{method:'POST',headers:H,body:JSON.stringify({users,devices})});
  toast('Состав сохранён: пользователей '+r.users+', компьютеров '+r.devices);gmClose();grpTab();load();groups()};

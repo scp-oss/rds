@@ -37,6 +37,11 @@ const COLS=[
  {k:'ctl',t:'Управление',vis:()=>CAN('power'),r:x=>pwCell(x)},
  {k:'conn',t:'Подключение',vis:()=>!!(ME.perms&&(ME.perms.connect||ME.perms.password)),r:connCell},
 ];
+// 1.0.13: кто пригласил ПК (личный код/ссылка); «общая ссылка» — ссылка rd01/#группа или код группы до 1.0.13
+function invCell(x){if(x.source=='hbbs')return '';const w=x.invited_at?' · '+new Date(x.invited_at*1000).toLocaleString('ru-RU'):'';
+ if(x.invited_by)return `<span title="Личный код ${esc(x.invited_via||'')}${w}">${esc(x.invited_name||x.invited_by)}</span>${x.invited_name&&x.invited_name!=x.invited_by?'<div class="mut">'+esc(x.invited_by)+'</div>':''}`;
+ if(x.invited_via)return `<span class="mut" title="Установлен по общей ссылке или коду группы ${esc(x.invited_via)} — кто пригласил, не известно${w}">общая ссылка</span>`;return '<span class="mut">—</span>'}
+COLS.splice(COLS.findIndex(c=>c.k=='grp')+1,0,{k:'inv',t:'Пригласил',s:'inv',r:invCell});
 const DEFORD=COLS.map(c=>c.k);
 function loadOrder(){let o=[];try{o=JSON.parse(lsGet('rds_cols')||'[]')}catch(_){}o=o.filter(k=>DEFORD.includes(k));
  DEFORD.forEach((k,i)=>{if(!o.includes(k))o.splice(Math.min(i,o.length),0,k)});return o}   // новые столбцы встают на своё место по умолчанию
@@ -103,7 +108,7 @@ $('#csvBtn').onclick=()=>{const L=all.filter(x=>SHOWN.includes(x.id)),q=v=>'"'+S
 // поиск: phrase=true — вся фраза целиком («windows 11»), иначе — все слова где угодно (draw: сначала фраза, если ничего — слова)
 function rowMatch(x,q,phrase){if(!q)return true;const N=s=>String(s||'').toLowerCase().replace(/ё/g,'е');
  let ou='';try{if(x.owner)ou=((USERS||[]).find(u=>u.username==x.owner)||{}).display_name||''}catch(e){}
- const t=N([x.id,x.hostname,x.username,x.inst_user,x.pc_users,x.logged_user,x.note,x.last_ip,x.local_ip,x.ext_ip,x.isp,(x.groups||[]).join(' '),x.owner,ou,x.owner_name,x.person,x.person_ad,x.domain,x.kq,x.location,x.phone,
+ const t=N([x.id,x.hostname,x.username,x.inst_user,x.pc_users,x.logged_user,x.note,x.last_ip,x.local_ip,x.ext_ip,x.isp,(x.groups||[]).join(' '),x.owner,ou,x.owner_name,x.invited_by,x.invited_name,x.person,x.person_ad,x.domain,x.kq,x.location,x.phone,
   x.os,fmtOS(x.os),{windows:'Windows',linux:'Linux',mac:'macOS mac'}[devPlat(x.os)]||'',x.mac,String(x.mac||'').replace(/[:-]/g,''),x.cpu,x.board,x.version,x.office].join(' '));
  // ключ/код продукта можно вводить с дефисами и без (kq содержит оба вида)
  const has=w=>t.includes(w)||(w.includes('-')&&t.includes(w.replace(/-/g,'')));
@@ -209,10 +214,21 @@ $('#tkb').addEventListener('click',async e=>{const b=e.target.closest('button[da
 $('#dlMe').addEventListener('click',()=>toast('Собираю установщик… Он подключит RustDesk к вашему аккаунту — не передавайте его другим'));
 async function users(){const d=await api('/admin/api/users');USERS=d.users;lockLoad();const t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
  await rolesLoad();
- $('#ub').innerHTML=USERS.map(u=>`<tr><td class="ck"><input type="checkbox" class="usel" value="${esc(u.username)}"></td><td class="id">${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${u.is_admin?'<span class="chip">администратор</span>':'<span class="chip">пользователь</span>'}${u.source=='ad'?'<span class="chip" title="Учётка из Active Directory: пароль и группы берутся из AD при каждом входе">AD</span>':''}${u.pin?(u.pin_locked?'<span class="chip w" title="5 неверных ПИН — вход через домен заблокирован до сброса">ПИН заблокирован</span>':'<span class="chip" title="Входит через домен (Kerberos) с ПИН">ПИН</span>'):''}</td>
- <td><button class="gpick" data-c="grp" data-u="${esc(u.username)}" title="Выбрать группы">${(u.groups||[]).map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}<span class="ar">▾</span></button></td><td>${roleSel('urole',u.username,u.role,true)}${(u.ad_roles||[]).map(r=>`<span class="chip" title="Из сопоставления групп AD">AD: ${esc(roleTitle(r))}</span>`).join('')}${u.can_connect||u.can_password?`<span class="chip w" title="Старые отдельные галочки: ${u.can_connect?'подключение ':''}${u.can_password?'пароли':''}">+ отдельные права</span>`:''}</td><td>${u.is_admin?'<span class="mut">все</span>':u.devices}</td><td>${t(u.last_login)}</td>
+ $('#ub').innerHTML=USERS.map(u=>`<tr><td class="ck"><input type="checkbox" class="usel" value="${esc(u.username)}"></td><td class="id">${esc(u.username)}${u.master?' <span class="chip" title="Мастер-администратор: все права; администраторов назначает, меняет и снимает только он">мастер</span>':''}</td><td>${esc(u.display_name)}</td><td>${u.is_admin?'<span class="chip">администратор</span>':'<span class="chip">пользователь</span>'}${u.source=='ad'?'<span class="chip" title="Учётка из Active Directory: пароль и группы берутся из AD при каждом входе">AD</span>':''}${u.pin?(u.pin_locked?'<span class="chip w" title="5 неверных ПИН — вход через домен заблокирован до сброса">ПИН заблокирован</span>':'<span class="chip" title="Входит через домен (Kerberos) с ПИН">ПИН</span>'):''}</td>
+ <td><button class="gpick" data-c="grp" data-u="${esc(u.username)}" title="Выбрать группы">${(u.groups||[]).map(g=>`<span class="chip">${esc(g)}</span>`).join('')||'<span class="mut">—</span>'}<span class="ar">▾</span></button></td><td>${roleSel('urole',u.username,u.role,true)}${(u.ad_roles||[]).map(r=>`<span class="chip" title="Из сопоставления групп AD">AD: ${esc(roleTitle(r))}</span>`).join('')}${u.is_admin?'':`<button class="uprm" data-c="uperm" data-u="${esc(u.username)}" title="Личные права пользователя — добавляются к правам шаблонов">Права${(u.perms||[]).length?' <span class="chip">+'+u.perms.length+' личн.</span>':''} ▾</button>`}</td><td>${u.is_admin?'<span class="mut">все</span>':u.devices}</td><td>${t(u.last_login)}</td>
  <td><div class="acts">${u.is_admin?'':`<button class="p" data-c="devs" data-u="${esc(u.username)}">Компьютеры</button>`}<button data-c="edit" data-u="${esc(u.username)}">Изменить</button>${u.source=="ad"?"":`<button data-c="pwr" data-u="${esc(u.username)}" title="Задать новый случайный пароль и показать его">🔑 Сбросить пароль</button>`}${u.totp?`<button data-c="tfar" data-u="${esc(u.username)}" title="2FA включена. Сбросить, если потерян телефон">🔐 сброс 2FA</button>`:''}${u.pin?`<button data-c="pinr" data-u="${esc(u.username)}" title="Забыт или заблокирован ПИН: при следующем входе через домен пользователь придумает новый; запомненные браузеры отвязываются">🔢 сброс ПИН</button>`:''}${u.username!=ME.username?`<button class="d" data-c="udel" data-u="${esc(u.username)}">✕</button>`:''}</div></td></tr>`).join('')}
+// 1.0.13: личные права — строка под пользователем: галочки по всем правам; права из шаблонов/групп/AD показаны справа
+function upermRow(tr,u){const own=new Set(u.perms||[]),src=u.perm_src||{};const r=document.createElement('tr');r.className='upermrow';
+ r.innerHTML=`<td colspan="9"><div class="uperm"><div class="mut" style="margin-bottom:6px">Личные права <b>${esc(u.username)}</b> — добавляются к правам шаблонов. Действуют только на компьютеры его групп. Уже есть из шаблонов — подписано справа.</div>
+ <div class="upg">${Object.keys(PKEYS).map(k=>`<label class="upi"><input type="checkbox" value="${esc(k)}"${own.has(k)?' checked':''}><span>${esc(PKEYS[k])}${src[k]?`<small class="mut" title="${esc(src[k].join('; '))}">уже есть: ${esc(src[k].join('; '))}</small>`:''}</span></label>`).join('')}</div>
+ <div style="margin-top:8px"><label class="mut">Действуют до <input type="date" class="upu" value="${u.perms_until?new Date(u.perms_until*1000).toISOString().slice(0,10):''}" title="Пусто — бессрочно"></label>${u.perms_until&&u.perms_until*1000<Date.now()?' <b>срок истёк — личные права не действуют</b>':''}</div>
+ <div class="acts" style="margin-top:8px"><button class="p" data-c="upsave" data-u="${esc(u.username)}">Сохранить</button><button data-c="upclose" data-u="${esc(u.username)}">Закрыть</button></div></div></td>`;tr.after(r)}
 $('#ub').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const u=USERS.find(x=>x.username==b.dataset.u);if(!u)return;
+ if(b.dataset.c=='uperm'){const tr=b.closest('tr'),nx=tr.nextElementSibling;if(nx&&nx.classList.contains('upermrow')){nx.remove();return}await rolesLoad();upermRow(tr,u);return}
+ if(b.dataset.c=='upclose'){b.closest('tr').remove();return}
+ if(b.dataset.c=='upsave'){const ps=[...b.closest('tr').querySelectorAll('.upi input:checked')].map(x=>x.value);
+  const r=await fetch('/admin/api/users/'+encodeURIComponent(u.username)+'/perms',{method:'POST',headers:H,body:JSON.stringify({perms:ps,until:b.closest('tr').querySelector('.upu').value||'0'})});const d=await r.json().catch(()=>({}));
+  if(!r.ok){toast(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status);return}toast('Личные права сохранены');users();return}
  if(b.dataset.c=='devs')openDevs(u);
  if(b.dataset.c=='tfar'){if(!confirm('Выключить двухфакторную защиту у '+u.username+' и завершить его сессии? Делайте это, только если он потерял телефон.'))return;
   const r=await fetch('/admin/api/users/'+encodeURIComponent(u.username)+'/2fa-reset',{method:'POST',headers:H});toast(r.ok?'2FA сброшена':'Ошибка '+r.status);users();return}
@@ -247,7 +263,7 @@ function pwCopy(v){const ok=()=>toast('Скопировано');if(navigator.cli
 function pwShow(title,hint,pw){$('#pwshowT').textContent=title;$('#pwshowH').textContent=hint||'';$('#pwshowV').value=pw;$('#pwshow').classList.add('on');setTimeout(()=>$('#pwshowV').select(),50)}
 $('#uPwGen').onclick=uPwGen;$('#uPwCp').onclick=()=>{const v=$('#uPw').value;if(v)pwCopy(v)};
 $('#pwshowCp').onclick=()=>pwCopy($('#pwshowV').value);$('#pwshowx').onclick=()=>{$('#pwshow').classList.remove('on');$('#pwshowV').value=''};
-const TABS={rep:'tabRep',sDict:'tabSDict',dev:'tabDev',usr:'tabUsr',grp:'tabGrp',role:'tabRole',sw:'tabSw',ad:'tabAd',sView:'tabSView',sConn:'tabSConn',sAgent:'tabSAgent',sBk:'tabSBk',sPwr:'tabSPwr',sInst:'tabSInst',sPlug:'tabSPlug',sTime:'tabSTime'};
+const TABS={sets:'tabSets',rep:'tabRep',sDict:'tabSDict',dev:'tabDev',usr:'tabUsr',grp:'tabGrp',role:'tabRole',sw:'tabSw',ad:'tabAd',sView:'tabSView',sConn:'tabSConn',sAgent:'tabSAgent',sBk:'tabSBk',sPwr:'tabSPwr',sInst:'tabSInst',sPlug:'tabSPlug',sTime:'tabSTime'};
 function sideOpen(on){$('#side').classList.toggle('on',on);$('#scrim').classList.toggle('on',on);$('#menuBtn').setAttribute('aria-expanded',on)}
 function sideClose(){sideOpen(false)}
 document.querySelectorAll('.tabs.main button').forEach(b=>b.onclick=()=>{const t=b.dataset.tab;if(typeof paneOff=='function')paneOff();if(typeof gmHide=='function')gmHide();navPush({tab:t});document.querySelectorAll('.tabs.main button').forEach(x=>x.classList.toggle('on',x==b));

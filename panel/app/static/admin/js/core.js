@@ -65,7 +65,7 @@ const SEL=new Set();let SHOWN=[];
 let SORT={k:'',d:1};try{SORT=JSON.parse(localStorage.getItem('rds_sort'))||SORT}catch(_){}
 const SK={ver:x=>vt(x.version).map(n=>String(n).padStart(5,'0')).join('.'),id:x=>+x.id||0,ip:x=>(IPM=='l'?(x.local_ip||''):(x.ext_ip||x.last_ip||'')).split('.').map(n=>n.padStart(3,'0')).join('.'),host:x=>(x.hostname||'').toLowerCase(),os:x=>(x.os||'').toLowerCase()+' '+(x.version||''),
  user:x=>(x.person_ad||x.person||pcUsers(x).main).toLowerCase(),acc:x=>x.source=='hbbs'?3:(x.master?0:(x.master===0?1:2)),grp:x=>((x.groups||[])[0]||'\uffff').toLowerCase(),
- last:x=>x.online?-1e12:-(x.last_seen||x.installed_at||0),note:x=>(x.note||'\uffff').toLowerCase()};
+ last:x=>x.online?-1e12:-(x.last_seen||x.installed_at||0),note:x=>(x.note||'\uffff').toLowerCase(),inv:x=>(x.invited_name||x.invited_by||(x.invited_via?'\ufff0':'\uffff')).toLowerCase()};
 // сортировка по ОС: группами по семейству, щелчок по заголовку меняет, какое идёт первым
 // (Windows → Linux → macOS, затем Linux → macOS → Windows, затем macOS → Windows → Linux, затем выключена);
 // внутри семейства — по названию (Astra, Debian, Ubuntu; Windows, затем Windows Server), у одного названия — новые версии сверху

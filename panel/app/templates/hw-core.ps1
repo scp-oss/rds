@@ -268,7 +268,8 @@ function Get-AvJson {
     }
     return ('[' + ($items -join ',') + ']')
 }
-# installed software (Uninstall registry, 64- and 32-bit; system components and updates skipped) -> [{"n","v","p"}]
+# installed software (Uninstall registry, 64- and 32-bit; system components and updates skipped) -> [{"n","v","p","d"}]
+# d = install date YYYY-MM-DD from InstallDate (yyyyMMdd), empty if the installer did not write it
 function Get-SoftwareJson {
     $seen = @{}; $items = @()
     foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
@@ -278,7 +279,9 @@ function Get-SoftwareJson {
                 if (-not $n -or $p.SystemComponent -eq 1 -or $p.ParentKeyName -or [string]$p.ReleaseType -match 'Update|Hotfix') { continue }
                 if ($n -match '^(Security Update|Update for|Hotfix for)' -or $seen.ContainsKey($n)) { continue }
                 $seen[$n] = 1
-                $items += ('{"n":' + (JStr $n) + ',"v":' + (JStr ([string]$p.DisplayVersion)) + ',"p":' + (JStr ([string]$p.Publisher)) + '}')
+                $d = ([string]$p.InstallDate).Trim()
+                if ($d -match '^(\d{4})(\d{2})(\d{2})$') { $d = $Matches[1] + '-' + $Matches[2] + '-' + $Matches[3] } else { $d = '' }
+                $items += ('{"n":' + (JStr $n) + ',"v":' + (JStr ([string]$p.DisplayVersion)) + ',"p":' + (JStr ([string]$p.Publisher)) + ',"d":' + (JStr $d) + '}')
                 if ($items.Count -ge 500) { break }
             }
         } catch {}

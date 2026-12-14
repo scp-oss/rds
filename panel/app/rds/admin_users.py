@@ -10,7 +10,8 @@ from rds.security import admin_log, csrf, fail_clear, fail_list, make_cookie, se
 from rds.users import USER_RX, gen_password, get_user, pw_check, pw_hash
 from rds.builder import server_key
 from rds.settings import power_cfg
-from rds.panel_auth import admin_only, panel_user, perms
+from rds.config import ADMIN_USER
+from rds.panel_auth import admin_only, guard_admin_target, is_master, need_master, own_perms, panel_user, perm_sources, perms, perms_ui
 from rds.kerberos import PIN_MAX_FAILS
 from rds.groups import clean_groups, set_user_groups
 
@@ -29,7 +30,9 @@ def user_row(r, counts=None, groups=None):
             "groups": g, "group": ", ".join(g), "source": r["source"] or "local", "note": r["note"] or "", "created_at": r["created_at"], "last_login": r["last_login"],
             "can_connect": bool(r["can_connect"]), "can_password": bool(r["can_password"]), "totp": bool(r["totp_on"]),
             "role": "admin" if r["is_admin"] and not r["role"] else (r["role"] or ""), "ad_roles": _jl(r["ad_roles"]), "ad_manual": bool(r["ad_manual"]),
-            "pin": bool(r["pin_hash"] or ""), "pin_locked": int(r["pin_fails"] or 0) >= PIN_MAX_FAILS}
+            "pin": bool(r["pin_hash"] or ""), "pin_locked": int(r["pin_fails"] or 0) >= PIN_MAX_FAILS,
+            "master": r["username"] == ADMIN_USER,
+            "perms_until": int(r["perms_until"] or 0), "perms": own_perms(r), "perm_src": {} if r["is_admin"] else perm_sources(r)}
 
 @router.get("/admin/api/users")
 def admin_users(req: Request):
@@ -43,7 +46,7 @@ def admin_users(req: Request):
 @router.post("/admin/api/users/{name}/groups")
 async def admin_user_groups(name: str, req: Request):
     """Полный список групп пользователя (новые названия создаются)."""
-    admin_only(req); csrf(req); stepup(req, "группы пользователя"); j = await body_json(req)
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "группы пользователя"); j = await body_json(req)
     if not get_user(name): raise HTTPException(404)
     gs = clean_groups(j.get("groups"))
     with db() as c: set_user_groups(c, name, gs)
@@ -52,7 +55,7 @@ async def admin_user_groups(name: str, req: Request):
 @router.post("/admin/api/users/{name}/devices")
 async def admin_user_devices(name: str, req: Request):
     """Назначить пользователю компьютеры: ids — полный список его компьютеров."""
-    admin_only(req); csrf(req); stepup(req, "компьютеры пользователя"); j = await body_json(req)
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "компьютеры пользователя"); j = await body_json(req)
     if not get_user(name): raise HTTPException(404)
     ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:2000]
     with db() as c:
@@ -67,6 +70,7 @@ async def admin_user_save(req: Request):
     admin_only(req); csrf(req); stepup(req, "пользователь: создание/изменение"); j = await body_json(req)
     name = str(j.get("username", "")).strip()
     if not USER_RX.match(name): raise HTTPException(400, "Логин: 2–40 символов, латиница, цифры, . _ @ -")
+    guard_admin_target(req, name)
     pw = str(j.get("password") or "")
     if pw and len(pw) < 8: raise HTTPException(400, "Пароль — минимум 8 символов")
     is_admin = 1 if j.get("is_admin") else 0
@@ -74,6 +78,7 @@ async def admin_user_save(req: Request):
     me = session_user(req)
     with db() as c:
         ex = c.execute("select * from users where username=?", (name,)).fetchone()
+        if bool(is_admin) != bool(ex and ex["is_admin"]): need_master(req, "Назначать и снимать администраторов")
         if not ex:
             if not pw: raise HTTPException(400, "Для нового пользователя нужен пароль")
             c.execute("insert into users(username, display_name, pw_hash, is_admin, group_name, note, created_at) values(?,?,?,?,'',?,?)",
@@ -97,7 +102,7 @@ def admin_gen_password(req: Request):
 @router.post("/admin/api/users/{name}/pw-reset")
 def admin_user_pw_reset(name: str, req: Request):
     """Сброс пароля администратором: новый случайный пароль показывается один раз; сессии и входы RustDesk завершаются."""
-    admin_only(req); csrf(req); stepup(req, "пользователь: сброс пароля")
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "пользователь: сброс пароля")
     u = get_user(name)
     if not u: raise HTTPException(404, "Нет такого пользователя")
     if (u["source"] or "local") == "ad": raise HTTPException(400, "Пароль пользователя из Active Directory меняется в AD")
@@ -144,7 +149,7 @@ async def me_password(req: Request):
 
 @router.delete("/admin/api/users/{name}")
 def admin_user_delete(name: str, req: Request):
-    admin_only(req); csrf(req); stepup(req, "пользователь: удаление")
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "пользователь: удаление")
     if name == session_user(req)["username"]: raise HTTPException(400, "Нельзя удалить себя")
     with db() as c:
         c.execute("delete from users where username=?", (name,)); c.execute("delete from tokens where username=?", (name,))
@@ -155,9 +160,10 @@ def admin_user_delete(name: str, req: Request):
 
 @router.get("/admin/api/me")
 def admin_me(req: Request):
-    u = panel_user(req); p = perms(u)
+    u = panel_user(req); p = perms_ui(u)
     srv = {"rds": RDS_HOST, "key": server_key()} if p["connect"] else {"rds": "", "key": ""}
     pc = power_cfg()
     return {"username": u["username"], "display_name": u["display_name"] or u["username"], "is_admin": bool(u["is_admin"]), "source": u["source"] or "local", "perms": p, "srv": srv,
             "power": {"shutdown_delay": pc["shutdown_delay"], "reboot_delay": pc["reboot_delay"]}}
+
 

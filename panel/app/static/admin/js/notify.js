@@ -16,7 +16,7 @@ $('#bellL').addEventListener('click',e=>{const b=e.target.closest('.ni');if(!b)r
 setInterval(()=>{if(!document.hidden)notLoad()},60000);
 async function init(){await meLoad();notLoad();
  document.querySelectorAll('.adm').forEach(el=>{if(!ADM)el.style.display='none'});
- $('#clogBtn').hidden=!CAN('log');$('#minvBtn').hidden=!CAN('invite');$('#csvBtn').hidden=!CAN('export');$('#bulkDel').hidden=!CAN('delete');
+ $('#clogBtn').hidden=!CAN('log');$('#minvBtn').hidden=!CAN('invite');$('#apitBtn').hidden=!CAN('api');$('#gpBtn').hidden=!(ADM||((ME.perms||{}).gadmin||[]).length);$('#csvBtn').hidden=!CAN('export');$('#bulkDel').hidden=!CAN('delete');
  await plugLoad();drawHead();await load();
  if(ADM){uPwGen();st();groups();adStatus();pwLoad();setInterval(()=>{if(!document.hidden)adStatus()},60000)}
  setInterval(()=>{const a=document.activeElement?.className;if(!document.hidden&&a!='note'&&a!='grp')load()},5000)}

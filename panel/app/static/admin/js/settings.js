@@ -1,12 +1,25 @@
 // RDS-панель, админка: окно «Настройки»: таймауты, плагины, домен, 2FA, копии, роли, AD, токены, хранилища.
 // Обычный скрипт (общая область видимости с остальными частями); порядок подключения — в templates/admin.html.
-// ---- окно «Настройки»: одна кнопка в меню, разделы — вкладками вверху страницы
+// ---- «Настройки» (1.0.13): кнопка в меню открывает список разделов в рабочей области; раздел открывается там же,
+// в заголовке — «Настройки › Раздел» (щелчок по «Настройки» или «назад» — снова список). Кнопки разделов — в скрытом #setBar.
 const SETBAR=$('#setBar');
-function setSync(){const on=document.querySelector('.tabs.main button.on'),inS=!!on&&SETBAR.contains(on);if(SETBAR.hidden!==!inS)SETBAR.hidden=!inS;$('#setBtn').classList.toggle('on',inS);   // только при изменении — иначе наблюдатель зацикливается
- if(inS){try{localStorage.setItem('rds_settab',on.dataset.tab)}catch(e){}}}
+const SETDESC={sView:'Столбцы, плотность и порядок меню',sConn:'Прямое подключение, пароли клиентов',sAgent:'Строгий режим агентов, обязательная 2FA',
+ ad:'Вход через Active Directory / FreeIPA, Kerberos, сопоставления групп',role:'Наборы прав для пользователей, групп и групп AD',sDict:'Локации и телефоны',
+ sTime:'Длительность входа, 2FA, задания, копии — в одной таблице',sBk:'Расписание, шифрование, внешние хранилища',sPwr:'Задержки выключения и перезагрузки',sPlug:'Действия-плагины: загрузка, включение, удаление'};
+let SETSEC='';
+let SETSUB='';
+function setSync(){const on=document.querySelector('.tabs.main button.on'),inS=!!on&&SETBAR.contains(on);$('#setBtn').classList.toggle('on',inS);
+ const sec=inS&&on.dataset.tab!='sets'?on.dataset.tab:'',sub=sec&&typeof SUBOPEN!='undefined'?SUBOPEN:'';
+ SETSEC=sec;SETSUB=sub;if(!inS)return;
+ // заголовок — вне #col>main, поэтому правка не будит наблюдателя; меняем только при отличии
+ const st=sec?(on.querySelector('span')||on).textContent:'',T=(id,v)=>{if($(id).textContent!==v)$(id).textContent=v};
+ if(sub)T('#ttl',st);   // подстраница раздела (например, хранилища копий): «Резервные копии › …»
+ else{T('#ttl','Настройки');if(sec){if($('#crumb').hidden||$('#crumbG').textContent!==st)crumbSet(st)}else if(!$('#crumb').hidden||$('#ttlBox').classList.contains('crumbs'))crumbSet('')}}
 new MutationObserver(setSync).observe(document.querySelector('#col>main'),{subtree:true,attributes:true,attributeFilter:['class','hidden']});
-$('#setBtn').onclick=()=>{let t='';try{t=localStorage.getItem('rds_settab')||''}catch(e){}
- const ok=b=>b&&getComputedStyle(b).display!='none';let b=t&&SETBAR.querySelector('[data-tab="'+t+'"]');if(!ok(b))b=[...SETBAR.querySelectorAll('button')].find(ok);if(b)b.click()};
+function setList(){const ok=b=>b.dataset.tab!='sets'&&getComputedStyle(b).display!='none';
+ $('#setList').innerHTML=[...SETBAR.querySelectorAll('button')].filter(ok).map(b=>`<button type="button" class="setli" data-st="${esc(b.dataset.tab)}"><i>${b.querySelector('i')?.textContent||''}</i><span><b>${esc((b.querySelector('span')||b).textContent)}</b><small>${esc(SETDESC[b.dataset.tab]||'')}</small></span><em>›</em></button>`).join('')}
+$('#setList').addEventListener('click',e=>{const b=e.target.closest('[data-st]');if(b)SETBAR.querySelector('[data-tab="'+b.dataset.st+'"]')?.click()});
+$('#setBtn').onclick=()=>{SETBAR.querySelector('[data-tab="sets"]').click();setList()};
 // ---- Настройки → Таймауты и сроки
 async function tmoTab(){await Promise.all([pwLoad(),bkLoad()])}
 $('#tSave').onclick=async()=>{const n=id=>Math.round(+$(id).value);
@@ -115,7 +128,8 @@ $('#clogBtn').onclick=async()=>{sideClose();let d;try{d=await api('/admin/api/au
  $('#clogm').classList.add('on')};
 $('#clogx').onclick=()=>$('#clogm').classList.remove('on');
 async function minvDraw(){let d;try{d=await api('/admin/api/my/invites')}catch(_){toast('Ошибка');return false}
- $('#minvb').innerHTML=(d.invites||[]).map(v=>`<div class="inv" style="padding:10px 0;border-bottom:1px solid var(--line)"><b>${esc(v.group)}</b> <span class="mut">Ссылка</span> <code>${esc(v.link)}</code><button data-mi="cp" data-v="${esc(v.link)}">Копировать</button> <span class="mut">Код</span> <code class="invc">${esc(v.code)}</code><button data-mi="cp" data-v="${esc(v.code)}">Копировать</button><button data-mi="new" data-g="${esc(v.group)}">Новый код</button></div>`).join('')||'<p class="mut">Вы не состоите ни в одной группе</p>';return true}
+ $('#minvb').innerHTML=(d.invites||[]).map(v=>`<div class="inv" style="padding:10px 0;border-bottom:1px solid var(--line)"><b>${esc(v.group)}</b> <span class="mut">Ссылка</span> <code>${esc(v.link)}</code><button data-mi="cp" data-v="${esc(v.link)}">Копировать</button> <span class="mut">Код</span> <code class="invc">${esc(v.code)}</code><button data-mi="cp" data-v="${esc(v.code)}">Копировать</button><button data-mi="new" data-g="${esc(v.group)}">Новый код</button></div>`).join('')||'<p class="mut">Вы не состоите ни в одной группе</p>';
+ $('#minvb').insertAdjacentHTML('afterbegin','<p class="mut" style="margin:0 0 8px">Ссылки и коды — ваши личные: ПК, установленный по ним, в панели помечается «Пригласил: '+esc(ME.display_name||ME.username)+'». «Новый код» отключает и старую ссылку, и старый код.</p>');return true}
 $('#minvBtn').onclick=async()=>{sideClose();if(await minvDraw())$('#minvm').classList.add('on')};
 $('#minvx').onclick=()=>$('#minvm').classList.remove('on');
 $('#minvb').addEventListener('click',async e=>{const b=e.target.closest('button[data-mi]');if(!b)return;
@@ -194,11 +208,11 @@ $('#bulkSw').onclick=async()=>{const ids=[...SEL];if(!ids.length)return;let d;tr
 // ---------------- API-токены
 async function apitOpen(newTok){sideClose();let d;try{d=await api('/admin/api/api-tokens')}catch(_){toast('Ошибка');return}
  const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
- const rows=d.tokens.map(k=>`<tr><td><code>${e(k.prefix)}…</code></td><td><input class="apn" data-id="${k.id}" value="${e(k.note||'')}" maxlength="200" placeholder="заметка" style="width:100%;min-width:150px"></td><td>${k.scope=='write'?'чтение и запись':k.scope=='bind'?'чтение + привязка агентов':'только чтение'}</td><td>${e(k.username)}</td><td>${t(k.created_at)}</td><td>${k.expires_at?(k.expires_at<d.now?'<span style="color:var(--warn)">истёк</span> ':'')+t(k.expires_at):'бессрочно'}</td><td>${k.last_used?t(k.last_used)+'<br><span class="mut">'+e(k.last_ip||'')+'</span>':'<span class="mut">не использовался</span>'}</td><td><button class="apd" data-id="${k.id}" data-p="${e(k.prefix)}" title="Удалить токен" type="button">🗑</button></td></tr>`).join('')||'<tr><td colspan="8" class="mut">Токенов пока нет</td></tr>';
- $('#apitc').innerHTML=`<h3>API-токены</h3><p class="mut">Доступ к API панели для скриптов и интеграций: заголовок <code>Authorization: Bearer &lt;токен&gt;</code>, запросы к этой же админке (<code>/admin/api/…</code>). Токен действует от имени создавшего администратора. Действия, требующие подтверждения кодом 2FA (питание, задания ПО, пользователи, права, настройки), по токену недоступны. Токен показывается один раз — в базе хранится только его хэш.</p>
+ const A=!!d.admin;const rows=d.tokens.map(k=>`<tr><td><code>${e(k.prefix)}…</code></td><td><input class="apn" data-id="${k.id}" value="${e(k.note||'')}" maxlength="200" placeholder="заметка" style="width:100%;min-width:150px"></td><td>${k.scope=='write'?'чтение и запись':k.scope=='bind'?'чтение + привязка агентов':'только чтение'}</td>${A?`<td>${e(k.username)}</td>`:''}<td>${t(k.created_at)}</td><td>${k.expires_at?(k.expires_at<d.now?'<span style="color:var(--warn)">истёк</span> ':'')+t(k.expires_at):'бессрочно'}</td><td>${k.last_used?t(k.last_used)+'<br><span class="mut">'+e(k.last_ip||'')+'</span>':'<span class="mut">не использовался</span>'}</td><td><button class="apd" data-id="${k.id}" data-p="${e(k.prefix)}" title="Удалить токен" type="button">🗑</button></td></tr>`).join('')||'<tr><td colspan="8" class="mut">Токенов пока нет</td></tr>';
+ $('#apitc').innerHTML=`<h3>API-токены</h3><p class="mut">Доступ к API панели для скриптов и интеграций: заголовок <code>Authorization: Bearer &lt;токен&gt;</code>, запросы к этой же админке (<code>/admin/api/…</code>). Токен действует от имени создавшего и с его правами${A?'':' (только ваши компьютеры и ваши права; токены перестают работать, если право «API-токены» снимут)'}. Действия, требующие подтверждения кодом 2FA (питание, задания ПО, пользователи, права, настройки), по токену недоступны. Токен показывается один раз — в базе хранится только его хэш.</p>
  ${newTok?`<div style="margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:8px"><b>Новый токен — скопируйте сейчас, больше он не покажется:</b><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px"><code style="word-break:break-all">${e(newTok)}</code><button id="apiCp" type="button">Копировать</button></div></div>`:''}
- <div class="tw" style="overflow:auto"><table class="hwt" style="min-width:820px"><thead><tr><th>Токен</th><th>Заметка</th><th>Права</th><th>Владелец</th><th>Создан</th><th>Действует до</th><th>Последнее использование</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
- <h4>Новый токен</h4><div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Заметка<input type="text" id="apiNote" maxlength="200" placeholder="для чего токен"></label><label>Права<select id="apiScope" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit"><option value="read">только чтение</option><option value="write">чтение и запись</option><option value="bind">чтение + привязка агентов</option></select></label><label>Срок, дней (0 — бессрочно)<input id="apiDays" type="number" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit" min="0" max="3650" value="90"></label></div><p><button class="p" id="apiAdd" type="button">Создать токен</button></p>`;
+ <div class="tw" style="overflow:auto"><table class="hwt" style="min-width:820px"><thead><tr><th>Токен</th><th>Заметка</th><th>Права</th>${A?'<th>Владелец</th>':''}<th>Создан</th><th>Действует до</th><th>Последнее использование</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+ <h4>Новый токен</h4><div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Заметка<input type="text" id="apiNote" maxlength="200" placeholder="для чего токен"></label><label>Права<select id="apiScope" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit"><option value="read">только чтение</option><option value="write">чтение и запись</option>${A?'<option value="bind">чтение + привязка агентов</option>':''}</select></label><label>Срок, дней (0 — бессрочно)<input id="apiDays" type="number" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit" min="0" max="3650" value="90"></label></div><p><button class="p" id="apiAdd" type="button">Создать токен</button></p>`;
  $('#apitm').classList.add('on');
  if(newTok)$('#apiCp').onclick=()=>{navigator.clipboard.writeText(newTok).then(()=>toast('Скопировано'),()=>toast('Не удалось скопировать — выделите токен вручную'))};
  document.querySelectorAll('#apitc .apn').forEach(i=>i.onchange=async()=>{try{await api('/admin/api/api-tokens/'+i.dataset.id+'/note',{method:'POST',headers:H,body:JSON.stringify({note:i.value})});toast('Заметка сохранена')}catch(_){toast('Ошибка')}});
@@ -228,3 +242,29 @@ $('#vlc').addEventListener('click',async e=>{const b=e.target;
   $('#vlOut').innerHTML=`<div style="border:2px solid var(--warn);border-radius:10px;padding:10px;margin:8px 0"><b>Выполните на машине хранилища</b> (команда показана один раз: в ней закрытый ключ хранилища):<div class="cmdl"><code id="vlCmd">${esc(d.install)}</code><button type="button" id="vlCp">Копировать</button></div><p class="mut">${esc(d.note)}</p></div>`;
   $('#vlCp').onclick=()=>copy(d.install,'Команда скопирована');return}
  if(b.dataset.vd&&confirm('Убрать хранилище из рассылки? Уже отправленные копии в нём останутся.')){const r=await fetch('/admin/api/vaults/'+b.dataset.vd,{method:'DELETE',headers:H});toast(r.ok?'Убрано':'Ошибка '+r.status);vlOpen()}});
+
+// ---------------- 1.0.13: права в группах (админ панели — все группы и назначение админов групп; админ группы — свои группы)
+let GP=null;
+async function gpDraw(){try{GP=await api('/admin/api/gperms')}catch(_){toast('Ошибка');return false}const K=GP.perm_keys,e=esc,D=new Set(GP.danger);
+ const dt=t=>t?new Date(t*1000).toISOString().slice(0,10):'';
+ $('#gpb').innerHTML=GP.groups.map(g=>`<div class="gpg" data-g="${e(g.group)}"><h4 style="margin:14px 0 6px">${e(g.group)} <span class="mut" style="font-weight:400;font-size:12px">участников: ${g.members.length}</span></h4>`+
+  (g.members.length?`<div class="tw"><table class="hwt gpt"><thead><tr><th>Пользователь</th>${GP.admin?'<th title="Админ группы назначает участникам шаблоны прав в этой группе">Админ группы</th>':''}<th>Шаблон в группе</th><th>До</th>${GP.admin?'<th>Отдельные права (исключения)</th>':''}<th>Действует в группе</th><th></th></tr></thead><tbody>`+
+  g.members.map(m=>{const self=m.username==GP.me&&!GP.admin,has=new Set(m.perms);
+   return `<tr data-u="${e(m.username)}"><td><b>${e(m.display_name||m.username)}</b><div class="mut">${e(m.username)}</div></td>${GP.admin?`<td style="text-align:center"><input type="checkbox" class="gpa"${m.gadmin?' checked':''}></td>`:''}
+   <td><select class="gpr"${self?' disabled':''}><option value="">— нет —</option>${g.roles.map(r=>`<option value="${e(r.name)}"${r.name==m.role?' selected':''}${!r.ok&&r.name!=m.role?' disabled':''} title="${e(r.perms.map(k=>K[k]||k).join(', '))}">${e(r.title)}${r.ok?'':' — нельзя выдать'}</option>`).join('')}</select></td>
+   <td><input type="date" class="gpu" value="${dt(m.until)}"${self?' disabled':''} title="Пусто — бессрочно"></td>
+   ${GP.admin?`<td><div class="gpp">${g.ceiling.map(k=>`<label class="upi"><input type="checkbox" value="${e(k)}"${has.has(k)?' checked':''}><span>${D.has(k)?'⚠ ':''}${e(K[k]||k)}</span></label>`).join('')}</div></td>`:''}
+   <td class="mut" style="font-size:12px">${m.effective.map(k=>e(K[k]||k)).join(', ')||'—'}${m.until&&m.until*1000<Date.now()?' <b>(срок истёк)</b>':''}</td>
+   <td>${self?'':`<button class="p gps" type="button">Сохранить</button>`}</td></tr>`}).join('')+`</tbody></table></div>`:'<p class="mut">В группе нет пользователей</p>')+
+  (GP.admin&&g.members.length?`<p><button class="gpas" type="button">Сохранить админов группы</button></p>`:'')+'</div>').join('')||'<p class="mut">Нет групп, где вы раздаёте права</p>';
+ return true}
+$('#gpBtn').onclick=async()=>{sideClose();if(await gpDraw())$('#gpm').classList.add('on')};
+$('#gpx').onclick=()=>$('#gpm').classList.remove('on');
+$('#gpb').addEventListener('click',async ev=>{const b=ev.target.closest('button');if(!b)return;const box=b.closest('.gpg'),g=box.dataset.g;
+ if(b.classList.contains('gps')){const tr=b.closest('tr'),u=tr.dataset.u,body={role:tr.querySelector('.gpr').value,until:tr.querySelector('.gpu').value||'0'};
+  if(GP.admin)body.perms=[...tr.querySelectorAll('.gpp input:checked')].map(x=>x.value);
+  const r=await fetch('/admin/api/gperms/'+encodeURIComponent(g)+'/'+encodeURIComponent(u),{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));
+  toast(r.ok?'Права в группе «'+g+'» сохранены':(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status));if(r.ok)gpDraw();return}
+ if(b.classList.contains('gpas')){const us=[...box.querySelectorAll('tr[data-u]')].filter(tr=>tr.querySelector('.gpa:checked')).map(tr=>tr.dataset.u);
+  const r=await fetch('/admin/api/groups/'+encodeURIComponent(g)+'/gadmins',{method:'POST',headers:H,body:JSON.stringify({users:us})});const d=await r.json().catch(()=>({}));
+  toast(r.ok?'Админы группы «'+g+'»: '+(d.users.join(', ')||'нет'):(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status));if(r.ok)gpDraw()}});

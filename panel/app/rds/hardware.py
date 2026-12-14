@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from rds.config import CLIENT_URL
 from rds.db import db
 from rds.util import clip, now
-from rds.panel_auth import need_perm, perms
+from rds.panel_auth import need_perm, perm_devices, perms
 from rds.client_api import upsert
 from rds.netinfo import ip_ok, is_private, isp_name, isp_on
 
@@ -209,7 +209,8 @@ def short_gpu(v):
 def _swlist(v):
     try: lst = json.loads(v) if isinstance(v, str) else v
     except ValueError: return "[]"
-    out = [{"n": clip(a.get("n"), 160).strip(), "v": clip(a.get("v"), 60).strip(), "p": clip(a.get("p"), 120).strip()}
+    dok = lambda d: d if re.match(r"^(19|20)\d\d-[01]\d-[0-3]\d$", d) else ""   # дата установки YYYY-MM-DD (1.0.13)
+    out = [{"n": clip(a.get("n"), 160).strip(), "v": clip(a.get("v"), 60).strip(), "p": clip(a.get("p"), 120).strip(), "d": dok(clip(a.get("d"), 10).strip())}
            for a in (lst if isinstance(lst, list) else [])[:600] if isinstance(a, dict) and str(a.get("n", "")).strip()]
     out.sort(key=lambda x: x["n"].lower())
     return json.dumps(out, ensure_ascii=False)
@@ -335,6 +336,13 @@ def apply_hw(i, f):
     if changes: print(f"[hw] {i}: изменилось {[k for k, _, _ in changes]}", flush=True)
     return [k for k, _, _ in changes]
 
+def added_info(r):
+    """1.0.13: когда и кем ПК добавлен в панель: пригласивший по личному коду, иначе владелец (установщик со входом пользователя панели)."""
+    by, how = (r["invited_by"] or "", "по приглашению") if r["invited_by"] else (r["owner"] or "", "своим установщиком") if r["owner"] else ("", "")
+    if not by: how = "по общей ссылке группы " + r["invited_via"][1:] if (r["invited_via"] or "").startswith("#") else ("установщиком RustDesk" if r["source"] == "installer" else "")
+    with db() as c: n = c.execute("select display_name from users where username=?", (by,)).fetchone() if by else None
+    return {"added_at": int(r["first_seen"] or r["installed_at"] or 0), "added_by": by, "added_name": (n[0] if n else "") or "", "added_how": how}
+
 @router.get("/admin/api/devices/{i}/hw")
 def device_hw(i: str, req: Request):
     """Окно «Hardware»: железо, сеть, принтеры, пользователи и история изменений."""
@@ -358,9 +366,11 @@ def device_hw(i: str, req: Request):
             "cpu": cpu_line(cpu_name(d.get("hw_cpu") or d.get("cpu")), d.get("cpu_cores"), d.get("cpu_threads")), "gpu": gpu_with_mem(d.get("gpu") or "", d.get("gpu_mem") or ""), "board": d.get("board") or "", "ram_slots": d.get("ram_slots") or "", "ram_used": d.get("ram_used") or "", "ram_mods": d.get("ram_mods") or "", "ram": (d.get("hw_ram") or d.get("memory") or "") + (f" ({d['ram_type']})" if d.get("ram_type") and (d.get("hw_ram") or d.get("memory")) else ""),
             "disk": d.get("disk") or "", "nic": short_nic_line(d.get("nic") or ""), "mac": d.get("mac") or "", "local_ip": d.get("local_ip") or "",
             "ext_ip": d.get("ext_ip") or "", "users": d.get("pc_users") or "", "logged_user": d.get("logged_user") or "",
-            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"] or perms(u).get("keys")), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
+            "printers": pr, "scanners": sc, "antivirus": av, "activation": d.get("activation") or "", "bt": d.get("bt") or "", "office": d.get("office") or "", "office_detail": d.get("office_detail") or "", "keys": keys_view(d.get("keys"), u["is_admin"] or i in (perm_devices(u, "keys") or ()) or u["is_admin"] or perms(u).get("keys")), "hw_at": int(d.get("hw_at") or 0) or None, "history": hist,
             "from_rustdesk": not d.get("hw_cpu"),
-            "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(),
+            "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(), "agent_revoked": bool(r["agent_revoked"]),
+            "invited_by": r["invited_by"] or "", "invited_via": r["invited_via"] or "", "invited_at": int(r["invited_at"] or 0),
+            **added_info(r),
             "cmd_win": f"iex ((New-Object Net.WebClient).DownloadString('{CLIENT_URL}/hw.ps1'))",
             "cmd_unix": f"curl -fsSL {CLIENT_URL}/hw.sh | sudo sh"}
 

@@ -12,7 +12,7 @@ from rds.util import ID_RX, body_json, clip, now
 from rds.security import admin_log, csrf, seen_map, session_user, stepup, via_token
 from rds.ad import ad_cfg, ad_lookup
 from rds.builder import STATE, current_version, cycle, server_key
-from rds.panel_auth import admin_only, need_perm, panel_user, perms
+from rds.panel_auth import admin_only, need_perm, panel_user, perm_devices, perms
 from rds.client_api import upsert
 from rds.netinfo import HAIRPIN_IP, ISP, MAC_RX, ip_ok, is_private, isp_name, isp_on
 from rds.hardware import dev_platform, key_search_text
@@ -33,7 +33,7 @@ def hbbs_peers():
 @router.get("/admin/api/devices")
 def devices(req: Request):
     u = panel_user(req); me = u["username"]; adm = bool(u["is_admin"])
-    rows = [dict(r) for r in visible_devices(u)]; dg = dev_groups(); fullk = u["is_admin"] or perms(u).get("keys")
+    rows = [dict(r) for r in visible_devices(u)]; dg = dev_groups(); kd = perm_devices(u, "keys")   # полные ключи — где есть право (None — админ)
     with db() as c: unames = {r[0]: r[1] or "" for r in c.execute("select username, display_name from users")}   # имя пользователя панели — для поиска
     with db() as c:
         favs = {r[0] for r in c.execute("select id from favs where username=?", (me,))}
@@ -50,8 +50,9 @@ def devices(req: Request):
         r["agent_bound"] = bool(r.pop("agent_key_sha", "")); r.pop("agent_key_at", None); r.pop("agent_bind_until", None)
         # ключи Windows/Office в список не отдаём (раньше уходили целиком всем, кто видит ПК); для поиска — kq:
         # коды продукта и последние 5 символов ключа — всем, полные ключи — только администратору (как в карточке ПК)
-        r["kq"] = key_search_text(r.pop("keys", None), fullk)
+        r["kq"] = key_search_text(r.pop("keys", None), kd is None or r["id"] in kd)
         r["owner_name"] = unames.get(r.get("owner") or "", "")
+        r["invited_name"] = unames.get(r.get("invited_by") or "", "")
         r["inst_user"] = r.get("inst_user") or r.get("username") or ""
         r["groups"] = dg.get(r["id"], [])
         lu = str(r.get("logged_user") or ""); dom = lu.split("\\")[0] if "\\" in lu else ""
@@ -94,8 +95,10 @@ def device_wake(i: str, req: Request):
 def device_password(i: str, req: Request):
     u = panel_user(req)
     p = perms(u)
-    if not p["password"]: raise HTTPException(403, "Прямое подключение выключено" if not p["direct"] else "Нет доступа к паролям — попросите администратора")
-    if not u["is_admin"] and i not in {d["id"] for d in visible_devices(u)}: raise HTTPException(404)
+    if not p["direct"]: raise HTTPException(403, "Прямое подключение выключено")
+    if not u["is_admin"]:
+        if i not in {d["id"] for d in visible_devices(u)}: raise HTTPException(404)
+        if i not in perm_devices(u, "password"): raise HTTPException(403, "Нет доступа к паролям — попросите администратора")
     with db() as c: r = c.execute("select password from devices where id=?", (i,)).fetchone()
     if not r: raise HTTPException(404)
     return {"password": r["password"] or ""}
@@ -124,9 +127,21 @@ def device_agent_reset(i: str, req: Request):
     """Сбросить привязку агента (переустановка ОС / замена ПК): следующий запрос агента в течение часа получит новый ключ."""
     admin_only(req); csrf(req); stepup(req, "сброс ключа агента")
     with db() as c:
-        n = c.execute("update devices set agent_key_sha='', agent_key_at='', agent_bind_until=? where id=?", (str(now() + 3600), i)).rowcount
+        n = c.execute("update devices set agent_key_sha='', agent_key_at='', agent_bind_until=?, agent_revoked=0 where id=?", (str(now() + 3600), i)).rowcount
     if not n: raise HTTPException(404)
     print(f"[agent] {i}: привязка сброшена администратором", flush=True)
+    return {"ok": True}
+
+@router.post("/admin/api/devices/{i}/agent-revoke")
+def device_agent_revoke(i: str, req: Request):
+    """Отозвать привязку агента: ключ удаляется, окно привязки закрывается, агент этого ПК отклоняется
+    (и старым ключом, и общим токеном), пока администратор не нажмёт «Разрешить привязку»."""
+    admin_only(req); csrf(req); stepup(req, "отзыв привязки агента")
+    with db() as c:
+        n = c.execute("update devices set agent_key_sha='', agent_key_at='', agent_bind_until='', agent_revoked=1 where id=?", (i,)).rowcount
+    if not n: raise HTTPException(404)
+    admin_log(session_user(req)["username"], req.client.host if req.client else "", "отозвана привязка агента", i)
+    print(f"[agent] {i}: привязка отозвана администратором", flush=True)
     return {"ok": True}
 
 @router.post("/admin/api/devices/{i}/agent-bind")
@@ -276,7 +291,8 @@ def devices_with_software(req: Request, q: str = ""):
     """Фильтр «Есть ПО»: ID видимых ПК, в списке программ которых есть q (без учёта регистра)."""
     u = need_perm(req, "hw"); q = clip(q, 80).strip().lower()
     if len(q) < 2: return {"ids": []}
-    vis = {d["id"] for d in visible_devices(u)}
+    vis = perm_devices(u, "hw")
+    if vis is None: vis = {d["id"] for d in visible_devices(u)}
     with db() as c:
         ids = [r[0] for r in c.execute("select id from devices where lower(coalesce(software,'')) like ?", ("%" + q.replace("%", "").replace("_", "") + "%",))]
     return {"ids": [i for i in ids if i in vis]}
@@ -299,7 +315,7 @@ async def devices_bulk_delete(req: Request):
     u = need_perm(req, "delete"); csrf(req); stepup(req, "удаление ПК (несколько)"); j = await body_json(req)
     ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:5000]
     if not u["is_admin"]:
-        vis = {d["id"] for d in visible_devices(u)}; ids = [i for i in ids if i in vis]
+        vis = perm_devices(u, "delete"); ids = [i for i in ids if i in vis]
     n_panel = n_hbbs = 0
     with db() as c:
         for i in ids:

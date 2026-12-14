@@ -82,7 +82,8 @@ async def me_elevate(req: Request):
 @router.post("/admin/api/users/{name}/2fa-reset")
 def user_2fa_reset(name: str, req: Request):
     """Потерян телефон: администратор выключает 2FA пользователю и завершает его сессии."""
-    admin_only(req); csrf(req); stepup(req, "сброс 2FA пользователя")
+    from rds.panel_auth import guard_admin_target
+    admin_only(req); csrf(req); guard_admin_target(req, name); stepup(req, "сброс 2FA пользователя")
     with db() as c: n = c.execute("update users set totp_on=0, totp_secret='' where username=?", (name,)).rowcount
     if not n: raise HTTPException(404)
     bump_sessions(name); print(f"[2fa] {name}: сброшена администратором", flush=True); return {"ok": True}

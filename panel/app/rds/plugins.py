@@ -14,7 +14,7 @@ from rds.db import db
 from rds.util import ID_RX, body_json, clip, now, secrets_token
 from rds.security import _ip, admin_log, csrf, session_user, stepup
 from rds.settings import setting
-from rds.panel_auth import PERM_KEYS, admin_only, need_perm, panel_user, perms
+from rds.panel_auth import PERM_KEYS, admin_only, need_perm, panel_user, perm_devices, perms, perms_ui
 from rds.hardware import dev_platform
 from rds.groups import visible_devices
 
@@ -136,7 +136,7 @@ def plugin_delete(pid: str, req: Request):
 
 @router.get("/admin/api/plugins")
 def plugins_list(req: Request):
-    u = panel_user(req); pm = perms(u)
+    u = panel_user(req); pm = perms_ui(u)
     return {"plugins": [{"id": p["id"], "title": p.get("title", p["id"]), "desc": p.get("desc", ""), "field": p.get("field", ""),
                          "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "confirm": a.get("confirm", ""), "danger": bool(a.get("danger")),
                                       "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)]} for a in p.get("actions", [])]}
@@ -150,7 +150,8 @@ async def plugin_run(pid: str, aid: str, req: Request):
     if not a: raise HTTPException(404)
     u = need_perm(req, "plugin:" + pid); csrf(req); j = await body_json(req)
     ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:2000]
-    vis = {d["id"]: d for d in visible_devices(u)}
+    pd = perm_devices(u, "plugin:" + pid)
+    vis = {d["id"]: d for d in visible_devices(u) if pd is None or d["id"] in pd}   # право плагина может быть выдано только в группе
     made, skipped = 0, []
     with db() as c:
         for i in ids:

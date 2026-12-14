@@ -15,7 +15,7 @@ from rds.db import db
 from rds.util import ID_RX, _b64, body_json, clip, now, secrets_token
 from rds.security import _ip, admin_log, csrf, session_user, stepup
 from rds.settings import setting
-from rds.panel_auth import admin_only, need_perm
+from rds.panel_auth import admin_only, need_perm, perm_devices
 from rds.hardware import dev_platform
 from rds.groups import visible_devices
 from rds.agent import _client_auth
@@ -212,8 +212,8 @@ async def admin_jobs_create(req: Request):
     if action not in SW_ACTIONS or not devs: raise HTTPException(400, "Нужны действие и компьютеры")
     if not u["is_admin"]:
         if not j.get("package_id"): raise HTTPException(403, "Удаление программы по имени — только администратору")
-        mine = {d["id"] for d in visible_devices(u)}
-        if any(d not in mine for d in devs): raise HTTPException(403, "Часть компьютеров не из ваших групп")
+        mine = perm_devices(u, "deploy")
+        if any(d not in mine for d in devs): raise HTTPException(403, "Часть компьютеров не из ваших групп (или нет права «Установка ПО» в их группе)")
     with db() as c:
         osmap = {r["id"]: dev_platform(r["os"]) for r in c.execute("select id, os from devices")}
         if j.get("package_id"):
@@ -243,7 +243,7 @@ async def admin_jobs_create(req: Request):
 
 @router.get("/admin/api/jobs")
 def admin_jobs(req: Request, device: str = "", limit: int = 200):
-    u = need_perm(req, "deploy"); mine = None if u["is_admin"] else {d["id"] for d in visible_devices(u)}
+    u = need_perm(req, "deploy"); mine = perm_devices(u, "deploy")
     with db() as c:
         c.execute("update sw_jobs set status='error', msg=?, finished_at=? where " + STALE_SQL, (STALE_MSG, now(), now()))
         names = {r["id"]: r["hostname"] for r in c.execute("select id, hostname from devices")}
