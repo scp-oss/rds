@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from rds.config import API_URL, CLIENT_URL, D, DIST, HBBS_DB, ONLINE_SEC, RDS_HOST
 from rds.db import db
 from rds.util import ID_RX, body_json, clip, now
-from rds.security import admin_log, csrf, seen_map, session_user, stepup, via_token
+from rds.security import _ip, admin_log, csrf, seen_map, session_user, stepup, via_token
 from rds.ad import ad_cfg, ad_lookup
 from rds.builder import STATE, current_version, cycle, server_key
 from rds.panel_auth import admin_only, need_perm, panel_user, perm_devices, perms
@@ -225,6 +225,21 @@ async def device_power(i: str, req: Request):
     agent = int(r["agent_at"] or 0)
     return {"ok": True, "agent_ok": now() - agent < 300,
             "note": "" if now() - agent < 300 else "агент на этом ПК давно не отвечал — команда выполнится, когда он появится"}
+
+@router.post("/admin/api/devices/{i}/remove-client")
+def device_remove_client(i: str, req: Request):
+    """1.0.17: удалить клиент с ПК. Агент при следующем опросе (раз в минуту, если ПК включён) удаляет RustDesk, его настройки
+    и свои задания/таймеры, затем отчитывается; запись ПК в панели остаётся с пометкой «клиент удалён». Только администратор + 2FA."""
+    admin_only(req); csrf(req); stepup(req, "удаление клиента с ПК"); u = session_user(req)
+    with db() as c:
+        r = c.execute("select agent_at, hostname, coalesce(removed_at,0) as removed_at from devices where id=?", (i,)).fetchone()
+        if not r: raise HTTPException(404)
+        if r["removed_at"]: raise HTTPException(400, "Клиент на этом ПК уже удалён")
+        c.execute("update devices set cmd='remove', cmd_at=?, cmd_result='' where id=?", (str(now()), i))
+    admin_log(u["username"], _ip(req), "удаление клиента с ПК (команда)", f"{i} {r['hostname'] or ''}".strip())
+    agent = int(r["agent_at"] or 0)
+    return {"ok": True, "agent_ok": now() - agent < 300,
+            "note": "" if now() - agent < 300 else "ПК сейчас не на связи — клиент удалится, когда ПК включат"}
 
 @router.post("/admin/api/devices/{i}/update/cancel")
 def device_update_cancel(i: str, req: Request):

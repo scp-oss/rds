@@ -125,6 +125,8 @@ def ad_apply(cfg, found):
         if manual: mapped = sorted(set(mapped) | set(_jl(ex["manual_groups"])), key=str.lower)
         set_user_groups(c, name, mapped)   # группы AD-пользователя: из AD (+ заданные администратором при одобрении)
     print(f"[ad] вход {name}: админ={is_admin} группы={mapped}", flush=True)
+    from rds.avatar import sync_ad_photo
+    sync_ad_photo(cfg, dn, name)   # 1.0.17: фото из домена → аватарка
     return get_user(name)
 
 

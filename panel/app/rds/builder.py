@@ -21,8 +21,9 @@ def config_string():
     return base64.urlsafe_b64encode(j.encode()).decode().rstrip("=")[::-1]
 
 def _collector_ver(*names):
-    """Версия сборщика = хеш исходников; агенты сравнивают её с вшитой в свой скрипт и при расхождении обновляются."""
-    h = hashlib.sha1()
+    """Версия сборщика = хеш исходников; агенты сравнивают её с вшитой в свой скрипт и при расхождении обновляются.
+    1.0.17: в хеш входят и адреса панели — после смены API_URL/CLIENT_URL (переезд, другой порт) агенты сами перейдут на новый адрес."""
+    h = hashlib.sha1(f"{API_URL}|{CLIENT_URL}".encode())
     for n in names: h.update((TPL / n).read_bytes())
     return h.hexdigest()[:12]
 HWV_WIN = _collector_ver("hw.ps1", "hw-core.ps1")

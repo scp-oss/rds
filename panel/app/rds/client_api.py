@@ -35,7 +35,7 @@ async def heartbeat(req: Request):
     if not ID_RX.match(i): return JSONResponse({})
     with db() as c: row = c.execute("select sysinfo_at from devices where id=?", (i,)).fetchone()
     if not row and not in_hbbs(i): return JSONResponse({})   # чужие/выдуманные ID не заводим
-    if mark_seen(i) or not row: upsert(i, last_seen=now(), uuid=clip(j.get("uuid"), 100), **ip_fields(req))
+    if mark_seen(i) or not row: upsert(i, last_seen=now(), uuid=clip(j.get("uuid"), 100), rd_host=clip(req.headers.get("host"), 100), **ip_fields(req))
     if not row or not row["sysinfo_at"]: return JSONResponse({"sysinfo": True})
     return JSONResponse({})
 

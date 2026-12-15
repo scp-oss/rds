@@ -92,6 +92,24 @@ async function tfaOpen(){const c=$('#tfac');let s;try{s=await api('/admin/api/me
  else c.innerHTML='<h3>Двухфакторная защита</h3><p class="mut">Кроме пароля, при входе понадобится 6-значный код из приложения на телефоне. Даже если пароль украдут, без телефона в панель не войти.</p><button class="p" id="tfaGo" type="button">Включить</button>';
  c.insertAdjacentHTML('beforeend',await srvClock());$('#tfam').classList.add('on')}
 $('#tfaBtn').onclick=()=>{sideClose();tfaOpen()};
+// ---------------- аватарки (1.0.17): клик по имени в шапке
+function ava(n,v,d){if(v)return `<img class="ava" src="/admin/api/avatar/${encodeURIComponent(n)}?v=${v}" alt="">`;
+ const s=String(d||n||'?').trim(),i=(s.split(/\s+/).slice(0,2).map(w=>w[0]).join('')||'?').toUpperCase();let h=0;for(const ch of n||'')h=(h*31+ch.charCodeAt(0))%360;
+ return `<span class="ava" style="background:hsl(${h} 55% 45%)">${esc(i)}</span>`}
+function avaOpen(){const c=$('#mypwc'),ad=ME.source=='ad';
+ c.innerHTML=`<h3>Аватарка</h3><div style="display:flex;gap:16px;align-items:center;margin:8px 0 12px"><span class="avaBig">${ava(ME.username,ME.avatar,ME.display_name)}</span><div style="display:grid;gap:8px">
+  <label class="btn" style="cursor:pointer"><input type="file" id="avaF" accept="image/jpeg,image/png,image/webp" hidden>📷 Загрузить своё фото</label>${ME.avatar?'<button id="avaD">Убрать</button>':''}</div></div>
+  <p class="mut">${ad?'Вы входите учётной записью домена: фото берётся из домена (AD — thumbnailPhoto, FreeIPA — jpegPhoto) при каждом входе.'+(ME.avatar_src=='ad'?' Сейчас стоит фото из домена.':' В домене фото нет — можно загрузить своё.')+' Загруженное своё заменится фото из домена при следующем входе, если оно там появится.':'Картинка уменьшается до 128×128 и видна другим пользователям панели.'}</p>`;
+ $('#mypwm').classList.add('on')}
+$('#meName').style.cursor='pointer';$('#meName').addEventListener('click',avaOpen);
+$('#mypwm').addEventListener('change',async e=>{if(e.target.id!='avaF'||!e.target.files[0])return;const f=e.target.files[0];
+ const img=await createImageBitmap(f).catch(()=>null);if(!img){toast('Не удалось открыть картинку');return}
+ const S=128,cv=document.createElement('canvas');cv.width=cv.height=S;const k=Math.max(S/img.width,S/img.height),w=img.width*k,h=img.height*k;
+ cv.getContext('2d').drawImage(img,(S-w)/2,(S-h)/2,w,h);const data=cv.toDataURL('image/jpeg',.88);
+ const r=await fetch('/admin/api/me/avatar',{method:'POST',headers:H,body:JSON.stringify({data})});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(d.detail||'Ошибка '+r.status);return}ME.avatar=d.avatar;ME.avatar_src='own';$('#meName').innerHTML=ava(ME.username,ME.avatar,ME.display_name)+' '+esc(ME.display_name||ME.username)+(ADM?' · администратор':'');avaOpen();toast('Аватарка обновлена')});
+$('#mypwm').addEventListener('click',async e=>{if(e.target.id!='avaD')return;const r=await fetch('/admin/api/me/avatar',{method:'DELETE',headers:H});
+ if(r.ok){ME.avatar=0;ME.avatar_src='';$('#meName').innerHTML=ava(ME.username,0,ME.display_name)+' '+esc(ME.display_name||ME.username)+(ADM?' · администратор':'');avaOpen()}});
 // ---------------- смена своего пароля («Мой вход»)
 function mypwOpen(){const c=$('#mypwc');
  if(ME&&ME.source=='ad'){c.innerHTML='<h3>Смена пароля</h3><p class="mut">Вы входите учётной записью Active Directory — пароль меняется в домене (Ctrl+Alt+Del → «Изменить пароль»), панель сразу примет новый.</p>';$('#mypwm').classList.add('on');return}
@@ -128,13 +146,11 @@ $('#clogBtn').onclick=async()=>{sideClose();let d;try{d=await api('/admin/api/au
  $('#clogm').classList.add('on')};
 $('#clogx').onclick=()=>$('#clogm').classList.remove('on');
 async function minvDraw(){let d;try{d=await api('/admin/api/my/invites')}catch(_){toast('Ошибка');return false}
- $('#minvb').innerHTML=(d.invites||[]).map(v=>`<div class="inv" style="padding:10px 0;border-bottom:1px solid var(--line)"><b>${esc(v.group)}</b> <span class="mut">Ссылка</span> <code>${esc(v.link)}</code><button data-mi="cp" data-v="${esc(v.link)}">Копировать</button> <span class="mut">Код</span> <code class="invc">${esc(v.code)}</code><button data-mi="cp" data-v="${esc(v.code)}">Копировать</button><button data-mi="new" data-g="${esc(v.group)}">Новый код</button></div>`).join('')||'<p class="mut">Вы не состоите ни в одной группе</p>';
- $('#minvb').insertAdjacentHTML('afterbegin','<p class="mut" style="margin:0 0 8px">Ссылки и коды — ваши личные: ПК, установленный по ним, в панели помечается «Пригласил: '+esc(ME.display_name||ME.username)+'». «Новый код» отключает и старую ссылку, и старый код.</p>');return true}
+ $('#minvb').innerHTML=(d.invites||[]).map(v=>`<div style="padding:10px 0;border-bottom:1px solid var(--line)"><h4 style="margin:0 0 6px">${esc(v.group)}</h4>${invBlock(v.group,v.items||[],false,v.group_links,'/admin/api/my/invites/'+encodeURIComponent(v.group))}</div>`).join('')||'<p class="mut">Вы не состоите ни в одной группе</p>';
+ $('#minvb').insertAdjacentHTML('afterbegin','<p class="mut" style="margin:0 0 8px">Компьютер, установленный по вашему приглашению, в панели помечается «Пригласил: '+esc(ME.display_name||ME.username)+'».</p>');return true}
 $('#minvBtn').onclick=async()=>{sideClose();if(await minvDraw())$('#minvm').classList.add('on')};
 $('#minvx').onclick=()=>$('#minvm').classList.remove('on');
-$('#minvb').addEventListener('click',async e=>{const b=e.target.closest('button[data-mi]');if(!b)return;
- if(b.dataset.mi=='cp'){try{await navigator.clipboard.writeText(b.dataset.v);toast('Скопировано')}catch(_){toast('Не удалось скопировать — выделите вручную')}return}
- if(!confirm('Новый код для «'+b.dataset.g+'»? Старый перестанет работать.'))return;const r=await fetch('/admin/api/my/invites/'+encodeURIComponent(b.dataset.g),{method:'POST',headers:H});toast(r.ok?'Новый код создан':'Ошибка '+r.status);minvDraw()});
+$('#minvb').addEventListener('click',e=>invClick(e,minvDraw));
 
 // ---------------- резервные копии базы: настройки и состояние (копии делает служба на сервере каждые 15 мин по расписанию)
 const fmtSz=b=>b>=1073741824?(b/1073741824).toFixed(1)+' ГБ':b>=1048576?(b/1048576).toFixed(1)+' МБ':Math.max(1,Math.round(b/1024))+' КБ';

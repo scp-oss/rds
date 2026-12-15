@@ -20,6 +20,9 @@ function askPower(x,a){const e=esc,w=a=='shutdown'?'Выключить':'Пер�
  <div class="row"><button id="pwNo">Отмена</button><button class="${a=='shutdown'?'d':'p'}" id="pwGo" data-id="${e(x.id)}" data-a="${a}">${w}</button></div>`;$('#hwm').classList.add('on')}
 const CAN=k=>ADM||!!(ME&&ME.perms&&ME.perms[k]);const SELOK=()=>ADM||CAN('deploy')||CAN('delete')||PLUG.some(p=>p.actions.length);
 function swCell(x){if(x.source=='hbbs')return '<span class="mut">—</span>';
+ if(x.removed_at)return `<span class="chip w" title="Клиент удалён командой из панели ${esc(new Date(x.removed_at*1000).toLocaleString('ru-RU'))}">клиент удалён</span>`;
+ if(x.cmd=='remove')return '<span class="chip w" title="ПК заберёт команду, когда выйдет на связь">ждёт удаления клиента</span>'+(ADM?`<button data-c="updc" data-id="${esc(x.id)}" title="Отменить">✕</button>`:'');
+ if(x.cmd=='removing')return '<span class="chip w">клиент удаляется…</span>';
  let h=`<span class="v"><abbr title="RustDesk Client" style="text-decoration:none;cursor:help">RDC</abbr> ${esc(x.version||'?')}</span>`;
  if(x.cmd=='update')h+=` <span class="chip" title="ПК заберёт задание в течение 5 минут">ждёт обновления</span>`+(CAN('update')?`<button data-c="updc" data-id="${esc(x.id)}" title="Отменить">✕</button>`:'');
  else if(x.cmd=='running')h+=' <span class="chip w">обновляется…</span>';
@@ -73,11 +76,22 @@ async function openHw(id){const d=await api('/admin/api/devices/'+encodeURICompo
  <h4>Сканеры</h4>${sc?`<table class="hwt"><thead><tr><th>Сканер</th><th>Подключение</th><th>IP</th><th>MAC</th></tr></thead><tbody>${sc}</tbody></table>`:'<p class="mut">Нет данных или сканеров нет</p>'}
  <h4>История изменений</h4>${hi?`<table class="hwt"><tbody>${hi}</tbody></table>`:'<p class="mut">Изменений не было</p>'}
  <h4>Агент на ПК</h4><p style="margin:0 0 8px">${d.agent_bound?'<span class="chip">🔒 привязан своим ключом</span>':d.agent_revoked&&!d.agent_bind_open?'<span class="chip w" title="Агент этого ПК отклоняется панелью, пока не разрешена новая привязка">⛔ привязка отозвана</span>':d.agent_bind_open?'<span class="chip w">ждёт привязки (окно открыто)</span>':'<span class="chip w">не привязан — работает по общему токену</span>'} ${ADM?'':'<!--'}${d.agent_bound?`<button id="hwAkReset" data-id="${e(d.id)}" title="После переустановки системы или замены ПК: следующий запрос агента в течение часа получит новый ключ">Разрешить новую привязку</button> <button id="hwAkRevoke" class="d" data-id="${e(d.id)}" title="Удалить ключ агента и не принимать этот агент, пока не будет разрешена привязка (ПК украден, списан, подозрительная активность)">Отозвать привязку</button>`:`<button id="hwAkBind" data-id="${e(d.id)}" title="Строгий режим отклоняет агент этого ПК: первый запрос агента в течение 15 минут получит свой ключ">Разрешить привязку</button>`}${ADM?'':'-->'}</p>
+ ${ADM?`<h4>Удалить клиент с ПК</h4><p style="margin:0 0 8px">${d.removed_at?`<span class="chip w">клиент удалён ${e(new Date(d.removed_at*1000).toLocaleString('ru-RU'))}</span> <span class="mut">— запись осталась для истории; удалить её можно кнопкой удаления ПК</span>`
+  :d.cmd=='remove'?`<span class="chip w">ждёт удаления — ПК заберёт команду, когда выйдет на связь</span> <button id="hwRmC" data-id="${e(d.id)}">Отменить</button>`
+  :d.cmd=='removing'?'<span class="chip w">удаляется…</span>'
+  :`<button class="d" id="hwRm" data-id="${e(d.id)}">🗑 Удалить клиент</button> <span class="mut">— при следующей связи ПК удалит RustDesk, его настройки и задания агента; запись здесь останется с пометкой</span>`}</p>`:''}
  <h4>Обновить данные без переустановки RustDesk</h4><p style="margin:0 0 8px"><button class="p" id="hwRefresh" ${CAN('refresh')?'':'hidden'} data-id="${e(d.id)}" title="Агент на ПК соберёт данные заново в течение минуты">⟳ Обновить данные сейчас</button> <span class="mut">— через агента, без команды на ПК (агент уже установлен)</span></p><p class="mut" style="margin:0 0 4px">Выполнить на этом ПК один раз (от администратора) — заодно включится автообновление при загрузке и каждые 12 ч:</p>
  <div class="cmdl"><span class="mut" style="width:62px">Windows</span><code>${e(d.cmd_win)}</code><button data-cp="${e(d.cmd_win)}">⧉</button></div>
  <div class="cmdl"><span class="mut" style="width:62px">Linux/Mac</span><code>${e(d.cmd_unix)}</code><button data-cp="${e(d.cmd_unix)}">⧉</button></div>`;
  $('#hwm').classList.add('on')}
 $('#hwx').onclick=()=>$('#hwm').classList.remove('on');
+// 1.0.17: удалить клиент с ПК / отменить, пока ПК не забрал команду
+$('#hwm').addEventListener('click',async e=>{const t=e.target;if(t.id!='hwRm'&&t.id!='hwRmC')return;const id=t.dataset.id,x=all.find(y=>y.id==id)||{},nm=x.hostname||id;
+ if(t.id=='hwRm'){if(!confirm('Удалить клиент с ПК '+nm+'?\n\nПри следующей связи (раз в минуту, если ПК включён) с него удалятся RustDesk, его настройки и задания агента. Подключиться к нему больше не получится, пока клиент не установят заново. Запись в панели останется с пометкой «клиент удалён».'))return;
+  const r=await fetch('/admin/api/devices/'+encodeURIComponent(id)+'/remove-client',{method:'POST',headers:H});const d=await r.json().catch(()=>({}));
+  toast(r.ok?(d.note?'Команда поставлена. '+d.note:'Команда поставлена — ПК удалит клиент в течение минуты'):(typeof d.detail=='string'?d.detail:'Ошибка '+r.status))}
+ else{const r=await fetch('/admin/api/devices/'+encodeURIComponent(id)+'/update/cancel',{method:'POST',headers:H});toast(r.ok?'Удаление отменено':'Ошибка '+r.status)}
+ await load();if(typeof openHw=='function')openHw(id)});
 $('#hwm').addEventListener('click',async e=>{if((e.target.id=='hwm'&&DOWN==e.target)){$('#hwm').classList.remove('on');return}
  if(e.target.id=='updNo'||e.target.id=='pwNo'){$('#hwm').classList.remove('on');return}
  if(e.target.id=='pwGo'){const a=e.target.dataset.a,r=await fetch('/admin/api/devices/'+encodeURIComponent(e.target.dataset.id)+'/power',{method:'POST',headers:H,body:JSON.stringify({action:a})});const d=await r.json().catch(()=>({}));

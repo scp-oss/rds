@@ -169,6 +169,7 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 .stat.warn b{color:var(--warn)}.stat.err b{color:var(--err)}.stat.ok b{color:var(--ok)}
 .invrow td{background:rgba(59,130,246,.06)}.inv{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}.inv code{user-select:all;word-break:break-all}
 .inv .invc{font-size:15px;letter-spacing:.12em;font-weight:700}.inv .invh{flex-basis:100%;font-size:12px}
+.inv .invnote{min-width:220px;flex:0 1 300px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}.invT{margin-top:8px;font-size:13px}.invT td,.invT th{padding:4px 8px;text-align:left;vertical-align:middle}.invT .invc{font-size:14px;letter-spacing:.1em;font-weight:700}.invT .invb{white-space:nowrap}.invT tr.invdead td{opacity:.55}
 .flt{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}.flt select,.flt input{padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:13px}
 .flt input#fSw{min-width:190px}.flt input#fDays{width:64px}.flt label{font-size:13px;color:var(--mut)}.flt .on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
 #bulkPlug button{margin-right:6px}.plugacts{display:inline-flex;gap:6px;margin-left:8px;vertical-align:middle}.plugacts button{padding:2px 8px;font-size:12px}
@@ -213,3 +214,7 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 .upi{display:grid;grid-template-columns:auto 1fr;align-items:start;column-gap:8px;font-size:13px;line-height:1.35;padding:2px 0}.upi input{margin:2px 0 0}.upi small{display:block;font-size:11px}
 #ttlBox #crumb[hidden]{display:none}   /* 1.0.13: правило выше перебивало hidden — пустая «›» была видна на всех страницах */
 .gpp{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 12px}.gpt td{vertical-align:top}
+
+.ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;object-fit:cover;vertical-align:middle;color:#fff;font-size:10px;font-weight:700;flex:none}
+.avaBig .ava{width:96px;height:96px;font-size:34px}
+#meName{display:inline-flex;gap:6px;align-items:center}

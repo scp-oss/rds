@@ -29,12 +29,18 @@ async def register(req: Request):
     i = str(j.get("id", ""))
     if not ID_RX.match(i): raise HTTPException(400, "bad id")
     rebind_by_key(i, str(j.get("akey") or ""))   # переустановка на ПК, у которого сменился ID RustDesk
-    with db() as c: known = c.execute("select coalesce(agent_key_sha,'') as k, installed_at, first_seen from devices where id=?", (i,)).fetchone()
+    with db() as c: known = c.execute("select coalesce(agent_key_sha,'') as k, installed_at, first_seen, coalesce(removed_at,0) as removed_at from devices where id=?", (i,)).fetchone()
+    gone = bool(known) and bool(known["removed_at"])   # 1.0.17: клиент удаляли из панели — ПК возвращается как новый: без групп и прежнего приглашения
+    if gone:
+        with db() as c:
+            c.execute("delete from device_groups where id=?", (i,))
+            c.execute("update devices set removed_at=0, group_name='', invited_by='', invited_via='', invited_at=0, agent_revoked=0, agent_key_sha='', "
+                      "cmd='', cmd_result='' where id=?", (i,))
     # RustDesk сразу после установки сам отмечается в панели (heartbeat) и заводит запись раньше, чем установщик пришлёт
     # отчёт. Такая запись — без ключа агента, ни разу не регистрировалась установщиком и появилась только что:
     # это та же новая установка (иначе в строгом режиме отчёт отклонялся — без пароля и без группы из приглашения)
     fresh = bool(known) and not known["k"] and not known["installed_at"] and now() - int(known["first_seen"] or 0) < FRESH_SEC
-    if not known or fresh:   # новый ПК: общий токен + час на привязку агента (его первый запрос получит ключ)
+    if not known or fresh or gone:   # новый ПК: общий токен + час на привязку агента (его первый запрос получит ключ)
         if not REG_TOKEN or not hmac.compare_digest(str(j.get("token", "")), REG_TOKEN): raise HTTPException(403)
     else:           # уже известный: привязанный — только своим ключом (переустановка на том же ПК)
         agent_auth(j)
@@ -55,20 +61,29 @@ async def register(req: Request):
     # установка по ссылке rd01/#группа: метка из установщика, иначе — по IP, с которого скачали пакет
     gb = re.sub(r"[^A-Za-z0-9_-]", "", str(j.get("group_b64") or ""))[:200]; grp = None
     if gb:
-        try: grp = pub_target(base64.urlsafe_b64decode(gb + "=" * (-len(gb) % 4)).decode("utf-8"))
-        except Exception: grp = None
-    if not gb: grp = dl_group_for([req_ip(req), ip_ok(str(j.get("ext_ip") or ""))])   # метки нет — .deb/.pkg, скачанный по ссылке
+        try: key = base64.urlsafe_b64decode(gb + "=" * (-len(gb) % 4)).decode("utf-8")
+        except Exception: key = ""
+        grp = pub_target(key, i) if key else None
+        dead = None if grp else dead_invite_info(key)
+        if dead: admin_log(dead[0], req_ip(req), "установка по использованному приглашению отклонена", f"{i} → {dead[1]} ({key}: {dead[2]})")
+    if not gb: grp = dl_group_for([req_ip(req), ip_ok(str(j.get("ext_ip") or ""))], i)   # метки нет — .deb/.pkg, скачанный по ссылке
     t, grp = grp, (grp or {}).get("group")
+    if grp:
+        with db() as c:
+            via = t["key"] if t["by"] else "#" + t["key"]
+            r = c.execute("select coalesce(invited_by,''), coalesce(invited_via,'') from devices where id=?", (i,)).fetchone()
+            # 1.0.17: одноразовое приглашение занимает первый ПК; второй ПК по той же ссылке в группу не попадает
+            if not consume_invite(c, t, i, again=bool(r and r[1] == via)): grp = None
+        if not grp: admin_log(t["by"] or "?", req_ip(req), "установка по использованному приглашению отклонена", f"{i} → {t['group']} ({t['key']})")
     if grp:
         with db() as c:
             cur = [r[0] for r in c.execute("select group_name from device_groups where id=?", (i,))]
             if grp not in cur: set_dev_groups(i, cur + [grp], c)
             # 1.0.13: кто пригласил — личный код (i-…); общая ссылка/код группы — «#группа»; первое приглашение не перезаписывается
-            via = t["key"] if t["by"] else "#" + t["key"]
             r = c.execute("select coalesce(invited_by,''), coalesce(invited_via,'') from devices where id=?", (i,)).fetchone()
             if r and not r[0] and (t["by"] or not r[1]):
                 c.execute("update devices set invited_by=?, invited_via=?, invited_at=? where id=?", (t["by"], via, now(), i))
-        if t["by"]: admin_log(t["by"], req_ip(req), "ПК установлен по приглашению", f"{i} → {grp}")
+        if t["by"]: admin_log(t["by"], req_ip(req), "ПК установлен по приглашению" + ("" if t.get("multi", True) else " (одноразовому)"), f"{i} → {grp}")
     return {"ok": True, "group": grp or ""}
 
 @router.post("/api/rds/hwinfo")
@@ -176,6 +191,8 @@ def _client_auth(j): return agent_auth(j)[0]
 @router.post("/api/rds/poll")
 async def rds_poll(req: Request):
     j = await body_json(req); i, nk = agent_auth(j, bind=True)
+    h = clip(req.headers.get("host"), 100)
+    with db() as c: c.execute("update devices set agent_host=? where id=? and coalesce(agent_host,'')<>?", (h, i, h))
     r = await _rds_poll(i, j)
     if nk: r = {**(r or {}), "akey_new": nk}
     return r
@@ -196,6 +213,12 @@ async def _rds_poll(i, j):
             c.execute("update devices set cmd='', cmd_at=? where id=?", (str(now()), i))
             pc = power_cfg()   # задержка и текст из меню ☰ (строки — агент на sh разбирает JSON sed-ом)
             return {"cmd": cmd, "delay": str(pc[cmd + "_delay"]), "msg_b64": _b64(power_text(cmd, pc))}
+        if cmd == "remove":   # 1.0.17: удалить клиент с ПК (кнопка в карточке Hardware)
+            c.execute("update devices set cmd='removing', cmd_at=? where id=?", (str(now()), i))
+            return {"cmd": "remove"}
+        if cmd == "removing":
+            if now() - at > 1800: c.execute("update devices set cmd='', cmd_result=? where id=?", ("ошибка: удаление клиента не подтверждено за 30 мин", i))
+            return ver
         if cmd == "hw":   # «Обновить данные» из карточки Hardware: агент сразу запускает сбор
             c.execute("update devices set cmd='', cmd_at=? where id=?", (str(now()), i))
             return {"cmd": "hw", **ver}
@@ -209,6 +232,13 @@ async def _rds_poll(i, j):
 async def rds_cmdresult(req: Request):
     j = await body_json(req); i = _client_auth(j)
     ver = clip(j.get("version"), 40).strip(); ok = bool(j.get("ok")); act = str(j.get("action") or "update")
+    if act == "remove":   # 1.0.17: агент удалил клиент (или не смог)
+        if ok:
+            upsert(i, cmd="", cmd_at=str(now()), cmd_result="клиент удалён с ПК", removed_at=now(), agent_key_sha="", agent_bind_until="")
+            admin_log("агент", req_ip(req), "клиент удалён с ПК", i)
+        else:
+            upsert(i, cmd="", cmd_at=str(now()), cmd_result="ошибка удаления клиента: " + (clip(j.get("msg"), 200) or "неизвестно"))
+        print(f"[remove] {i}: {'ok' if ok else j.get('msg')}", flush=True); return {"ok": True}
     if act in ("shutdown", "reboot"):
         d = power_cfg()[act + "_delay"]   # «через N с» читает обратный отсчёт в панели
         res = {"shutdown": "выключается", "reboot": "перезагружается"}[act] + f" (через {d} с)"
@@ -224,7 +254,7 @@ async def rds_cmdresult(req: Request):
 def _link():
     """Имена из модулей, которые загружаются позже этого (нужны только при вызове функций).
     Вызывается из main.py, когда загружены все модули: так нет круговых импортов."""
-    global _learn_names, _next_job, ad_person, dl_group_for, pub_target, req_ip
-    from rds.invite import dl_group_for, pub_target, req_ip
+    global _learn_names, _next_job, ad_person, consume_invite, dead_invite_info, dl_group_for, pub_target, req_ip
+    from rds.invite import consume_invite, dead_invite_info, dl_group_for, pub_target, req_ip
     from rds.devices import ad_person
     from rds.software import _learn_names, _next_job

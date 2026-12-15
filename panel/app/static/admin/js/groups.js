@@ -4,19 +4,33 @@
 $('#gb').addEventListener('change',async e=>{const t=e.target;if(!t.classList.contains('gnote'))return;const n=t.dataset.n,g=GITEMS.find(x=>x.name==n);
  if(await gpost({name:n,note:t.value})){if(g)g.note=t.value;toast('Заметка сохранена')}});
 $('#gb').addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.classList.contains('gnote'))e.target.blur()});
-// приглашение: строка под группой (не всплывающее окно) — ссылка rd01/#группа и код для поля на rd01
+// 1.0.17: приглашения — список под группой (и в «Моих приглашениях»). Тумблер «Расшаренное приглашение»:
+// выключен — ссылка одноразовая (сгорает на первом установленном ПК), включён — ею можно делиться, пока не отозвана
+function invItem(v,author){const live=!v.revoked&&(v.multi||!v.used_by),when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'';
+ const st=v.revoked?'отозвано':v.multi?'установок: '+v.uses:v.used_by?'использовано: '+esc(v.used_host||v.used_by)+' <span class="mut">'+esc(v.used_by)+', '+esc(when(v.used_at))+'</span>':'<b>ждёт установки</b>';
+ return `<tr class="${live?'':'invdead'}"><td><code class="invc">${esc(v.code)}</code></td><td>${esc(v.note)||'<span class="mut">—</span>'}</td><td>${v.multi?'расшаренное':'одноразовое'}</td><td>${st}</td>${author?`<td>${esc(v.user_name)}</td>`:''}<td class="mut">${esc(when(v.created_at))}</td>
+ <td class="invb">${live?`<button data-iv="cp" data-v="${esc(v.link)}">Ссылка</button><button data-iv="cp" data-v="${esc(v.code)}">Код</button><button data-iv="rv" data-c="${esc(v.code)}">Отозвать</button>`:''}</td></tr>`}
+function invBlock(g,items,author,gl,url){return `<div class="inv"><input class="invnote" maxlength="80" placeholder="Для кого (необязательно)">
+ <label class="ck" title="Выключено — одноразовая ссылка"><input type="checkbox" class="invmulti"> Расшаренное приглашение</label><button class="p" data-iv="mk" data-u="${esc(url)}">Создать приглашение</button>
+ <div class="mut invh">Тумблер выключен — приглашение одноразовое: сгорает, как только по нему установится первый компьютер (переустановка на нём же работает), второй ПК в группу не попадёт. Включён — ссылкой можно делиться: установится кто угодно, пока приглашение не отозвано. Отзыв не убирает из группы уже установленные ПК.${gl?' <b>Сейчас ещё включены ссылки по названию группы (Настройки → Установщики) — по ним в группу может попасть любой.</b>':''}</div></div>
+ ${items.length?`<div class="tw"><table class="invT"><thead><tr><th>Код</th><th>Для кого</th><th>Тип</th><th>Состояние</th>${author?'<th>Создал</th>':''}<th>Создано</th><th></th></tr></thead><tbody>${items.map(v=>invItem(v,author)).join('')}</tbody></table></div>`:'<p class="mut" style="margin:6px 0 0">Приглашений ещё нет</p>'}`}
+async function invClick(e,after){const b=e.target.closest('button[data-iv]');if(!b)return false;
+ if(b.dataset.iv=='cp'){try{await navigator.clipboard.writeText(b.dataset.v);toast('Скопировано')}catch(_){toast('Не удалось скопировать — выделите вручную')}return true}
+ if(b.dataset.iv=='rv'){if(!confirm('Отозвать приглашение '+b.dataset.c+'? По нему больше никто не установится; уже установленные ПК останутся в группе.'))return true;
+  const r=await fetch('/admin/api/invites/'+encodeURIComponent(b.dataset.c)+'/revoke',{method:'POST',headers:H});toast(r.ok?'Приглашение отозвано':'Ошибка '+r.status);await after();return true}
+ if(b.dataset.iv=='mk'){const box=b.closest('.inv'),multi=box.querySelector('.invmulti').checked,note=box.querySelector('.invnote').value.trim();
+  const r=await fetch(b.dataset.u,{method:'POST',headers:H,body:JSON.stringify({multi,note})});const d=await r.json().catch(()=>({}));
+  if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return true}
+  let cp=false;try{await navigator.clipboard.writeText(d.link);cp=true}catch(_){}
+  toast((multi?'Расшаренное':'Одноразовое')+' приглашение '+d.code+' создано'+(cp?', ссылка скопирована':''));await after();return true}
+ return false}
 function invRow(tr,d){tr.nextElementSibling?.classList.contains('invrow')&&tr.nextElementSibling.remove();const r=document.createElement('tr');r.className='invrow';r.dataset.n=d.group;
- r.innerHTML=`<td colspan="6"><div class="inv"><span class="mut">Ссылка</span> <code>${esc(d.link)}</code><button data-g="invcp" data-v="${esc(d.link)}">Копировать</button>
- <span class="mut">Код</span> <code class="invc">${esc(d.code)}</code><button data-g="invcp" data-v="${esc(d.code)}">Копировать</button><button data-g="invnew" data-n="${esc(d.group)}">Новый код</button>
- <div class="mut invh">Кто установит RustDesk по этой ссылке или введёт код на ${esc(d.link.split('/#')[0].replace(/^https?:\/\//,''))}, сразу попадёт в группу «${esc(d.group)}», а в «Устройствах» в столбце «Пригласил» будет ваше имя. Ссылка и код — ваши личные; у других пользователей свои. Новый код — старая ссылка и код перестают работать.${d.shared_code?' <b>У группы ещё действует общий код (до 1.0.13) — «Новый код» отключит и его.</b>':''}</div></div></td>`;
- tr.after(r)}
+ r.innerHTML=`<td colspan="6">${invBlock(d.group,d.items||[],true,d.group_links,'/admin/api/groups/'+encodeURIComponent(d.group)+'/invite')}</td>`;tr.after(r)}
+$('#gb').addEventListener('click',async e=>{const row=e.target.closest('tr.invrow');if(!row)return;
+ await invClick(e,async()=>{const d=await api('/admin/api/groups/'+encodeURIComponent(row.dataset.n)+'/invite');if(d&&d.items)invRow(row.previousElementSibling,d)})});
 $('#gb').addEventListener('click',async e=>{const b=e.target.closest('button[data-g]');if(!b)return;const n=b.dataset.n,g=GITEMS.find(x=>x.name==n)||{};
  if(b.dataset.g=='inv'){const tr=b.closest('tr'),nx=tr.nextElementSibling;if(nx&&nx.classList.contains('invrow')){nx.remove();return}
-  const d=await api('/admin/api/groups/'+encodeURIComponent(n)+'/invite');if(d&&d.code)invRow(tr,d);return}
- if(b.dataset.g=='invcp'){try{await navigator.clipboard.writeText(b.dataset.v);toast('Скопировано')}catch(_){toast('Не удалось скопировать — выделите вручную')}return}
- if(b.dataset.g=='invnew'){if(!confirm('Сделать новый код приглашения для «'+n+'»? Старый код перестанет работать.'))return;
-  const r=await fetch('/admin/api/groups/'+encodeURIComponent(n)+'/invite',{method:'POST',headers:H});if(!r.ok){toast('Ошибка '+r.status);return}
-  invRow(b.closest('tr').previousElementSibling,await r.json());toast('Новый код создан');return}
+  const d=await api('/admin/api/groups/'+encodeURIComponent(n)+'/invite');if(d&&d.items)invRow(tr,d);return}
  if(b.dataset.g=='ren'){const v=prompt('Новое название группы «'+n+'»:',n);if(v&&v.trim()&&v.trim()!=n&&await gpost({name:v.trim(),old_name:n,note:g.note})){toast('Переименовано');grpTab();groups()}}
  if(b.dataset.g=='del'&&confirm('Удалить группу «'+n+'»? Пользователи и компьютеры останутся, но выйдут из группы.')){await api('/admin/api/groups/'+encodeURIComponent(n),{method:'DELETE',headers:H});toast('Удалено');grpTab();groups();load()}
  if(b.dataset.g=='mem')openGm(n)});

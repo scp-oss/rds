@@ -44,7 +44,7 @@ def _settings_out():
             "pwr_reboot_delay": pc["reboot_delay"], "pwr_message": pc["message"], "pwr_default_message": PWR_DEF_MSG,
             "agent_key_strict": agent_strict(), "agents_unbound": _agents_unbound(),
             "admin_2fa_required": setting("admin_2fa_required", "0") == "1", "ad_approval": setting("ad_approval", "0") == "1",
-            "job_timeout_min": job_tmo(), **{k: time_cfg(k) for k in TIME_KEYS}, "invite_len": invite_len(), "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
+            "job_timeout_min": job_tmo(), **{k: time_cfg(k) for k in TIME_KEYS}, "invite_len": invite_len(), "group_links": setting("group_links", "0") == "1", "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
 
 def _agents_unbound():
     with db() as c: return c.execute("select count(*) from devices where coalesce(agent_key_sha,'')=''").fetchone()[0]
@@ -60,6 +60,8 @@ async def admin_settings_set(req: Request):
         if j.get("admin_2fa_required") and not me["totp_on"]: raise HTTPException(400, "Сначала включите 2FA себе, иначе вы потеряете доступ к настройкам")
         with db() as c: c.execute("insert into settings(k, v) values('admin_2fa_required', ?) on conflict(k) do update set v=excluded.v",
                                   ("1" if j.get("admin_2fa_required") else "0",))
+    if "group_links" in j:   # 1.0.17: ссылки rd01/#группа и общий код группы
+        with db() as c: c.execute("insert into settings(k, v) values('group_links', ?) on conflict(k) do update set v=excluded.v", ("1" if j.get("group_links") else "0",))
     if "ad_approval" in j:
         with db() as c: c.execute("insert into settings(k, v) values('ad_approval', ?) on conflict(k) do update set v=excluded.v",
                                   ("1" if j.get("ad_approval") else "0",))
@@ -87,7 +89,7 @@ async def admin_settings_set(req: Request):
         if v not in INVITE_LENS: raise HTTPException(400, "Длина кода приглашения: 4, 6 или 8 цифр")
         if v != invite_len():   # новая длина — все коды заменяются (выдаются заново при открытии «Приглашения»)
             upd["invite_len"] = str(v)
-            with db() as c: c.execute("update groups set invite=''"); c.execute("delete from invites")
+            with db() as c: c.execute("update groups set invite=''"); c.execute("update invites set revoked=1 where coalesce(revoked,0)=0")   # история остаётся
     for k, (_, lo, hi, _, msg) in TIME_KEYS.items():
         if k in j:
             try: v = int(j.get(k))

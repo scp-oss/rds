@@ -204,6 +204,38 @@ if ($AKC -eq 'true') {
         }
     } catch {}
 }
+# 1.0.17: "remove client" from the panel: uninstall RustDesk, its settings, our scheduled tasks and files, then report
+function Remove-Client {
+    $err = ''
+    try {
+        $rdx = $null
+        foreach ($p in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($p -and (Test-Path (Join-Path $p 'RustDesk\rustdesk.exe'))) { $rdx = Join-Path $p 'RustDesk\rustdesk.exe'; break } }
+        if ($rdx) {
+            $pr = Start-Process -FilePath $rdx -ArgumentList '--uninstall' -PassThru -WindowStyle Hidden
+            if (-not $pr.WaitForExit(180000)) { try { $pr.Kill() } catch {} }
+        }
+        Stop-Service -Name 'RustDesk' -Force -ErrorAction SilentlyContinue
+        & taskkill.exe /F /T /IM rustdesk.exe 2>$null | Out-Null
+        if (Get-Service -Name 'RustDesk' -ErrorAction SilentlyContinue) { & sc.exe delete RustDesk 2>$null | Out-Null }
+        foreach ($p in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($p) { $d = Join-Path $p 'RustDesk'; if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } } }
+        # settings (server, ID, password): service profiles and every user profile
+        $cfgs = @((Join-Path $env:windir 'ServiceProfiles\LocalService\AppData\Roaming\RustDesk'), (Join-Path $env:windir 'System32\config\systemprofile\AppData\Roaming\RustDesk'))
+        foreach ($u in @(Get-ChildItem (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue)) { $cfgs += (Join-Path $u.FullName 'AppData\Roaming\RustDesk') }
+        foreach ($c in $cfgs) { if (Test-Path $c) { Remove-Item $c -Recurse -Force -ErrorAction SilentlyContinue } }
+        foreach ($l in @((Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\RustDesk'), (Join-Path $env:PUBLIC 'Desktop\RustDesk.lnk'))) { if (Test-Path $l) { Remove-Item $l -Recurse -Force -ErrorAction SilentlyContinue } }
+        foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk')) { if (Test-Path $k) { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue } }
+        if ($rdx -and (Test-Path $rdx)) { $err = 'RustDesk is still installed: ' + $rdx }
+    } catch { $err = [string]$_ }
+    $ok = 'true'; if ($err) { $ok = 'false' }
+    $res = '{' + (Auth) + ',"id":' + (JStr $id) + ',"ok":' + $ok + ',"action":"remove","msg":' + (JStr $err) + '}'
+    $x = Post ($API + '/api/rds/cmdresult') $res; if (-not $x) { [void](Post ($BASE + '/api/rds/cmdresult') $res) }
+    if ($err) { return }
+    # our tasks and the agent folder (this script runs from it: delete a few seconds later from a separate process)
+    foreach ($t in @('hw-startup', 'hw-12h', 'poll')) { & schtasks.exe /Delete /F /TN ('RustDeskNETH\' + $t) 2>$null | Out-Null }
+    try { $svc = New-Object -ComObject 'Schedule.Service'; $svc.Connect(); $svc.GetFolder('\').DeleteFolder('RustDeskNETH', 0) } catch {}
+    $dir = Join-Path $env:ProgramData 'RustDeskNETH'
+    Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 6 127.0.0.1 >nul & rmdir /s /q "' + $dir + '"') -WindowStyle Hidden
+}
 if ($Poll) {
     # every 5 min: ask the panel for commands (only "update" for now)
     $rdv = ''; try { $rdv = ([string](Get-Item $rd).VersionInfo.ProductVersion) -replace '[^0-9.]', '' } catch {}
@@ -223,6 +255,7 @@ if ($Poll) {
         & shutdown.exe $sw /f /t $dl /c $msg 2>$null | Out-Null
         return
     }
+    if ($r -and $r -match '"cmd"\s*:\s*"remove"') { Remove-Client; return }
     if ($r -and $r -match '"cmd"\s*:\s*"update"') {
         $err = Invoke-RdUpdate $BASE
         $rd2 = ''

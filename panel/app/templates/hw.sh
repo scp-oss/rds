@@ -21,6 +21,37 @@ get() { if command -v curl >/dev/null 2>&1; then curl -fsSL -m 60 "$1"; else wge
 postq() { if command -v curl >/dev/null 2>&1; then curl -fsS -m 20 -H 'Content-Type: application/json' -d "$2" "$1"; else wget -qO- -T 20 --header='Content-Type: application/json' --post-data="$2" "$1"; fi; }
 rd_id() { if [ "$(uname -s)" = Darwin ]; then HOME=/var/root /Applications/RustDesk.app/Contents/MacOS/RustDesk --get-id 2>/dev/null; else "$(command -v rustdesk || echo /usr/bin/rustdesk)" --get-id 2>/dev/null; fi | tr -dc 0-9; }
 # RD_POLL=1 — каждую минуту (таймер/LaunchDaemon): спросить панель, нет ли команды (обновить RustDesk / выключить / перезагрузить)
+# 1.0.17: «Удалить клиент» из панели: RustDesk, его настройки, наши таймеры/LaunchDaemon и файлы агента; затем отчёт
+remove_client() {
+  E=""
+  if [ "$(uname -s)" = Darwin ]; then
+    for P in /Library/LaunchDaemons/net.neth.rustdesk-poll.plist /Library/LaunchDaemons/net.neth.rustdesk-hw.plist \
+             /Library/LaunchDaemons/com.carriez.RustDesk_service.plist /Library/LaunchAgents/com.carriez.RustDesk_server.plist; do
+      launchctl unload "$P" >/dev/null 2>&1; rm -f "$P"
+    done
+    pkill -f /Applications/RustDesk.app >/dev/null 2>&1; rm -rf /Applications/RustDesk.app
+    rm -rf /var/root/Library/Preferences/com.carriez.RustDesk /Users/*/Library/Preferences/com.carriez.RustDesk 2>/dev/null
+    [ -e /Applications/RustDesk.app ] && E="RustDesk.app не удалён"
+  else
+    systemctl disable --now rustdesk-neth-poll.timer rustdesk-neth-hw.timer rustdesk >/dev/null 2>&1
+    rm -f /etc/systemd/system/rustdesk-neth-poll.timer /etc/systemd/system/rustdesk-neth-poll.service \
+          /etc/systemd/system/rustdesk-neth-hw.timer /etc/systemd/system/rustdesk-neth-hw.service /etc/cron.daily/rustdesk-neth-hw
+    if command -v apt-get >/dev/null 2>&1 && dpkg -s rustdesk >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rustdesk >/dev/null 2>&1
+    elif command -v dnf >/dev/null 2>&1; then dnf remove -y rustdesk >/dev/null 2>&1
+    elif command -v yum >/dev/null 2>&1; then yum remove -y rustdesk >/dev/null 2>&1
+    elif command -v zypper >/dev/null 2>&1; then zypper -n remove rustdesk >/dev/null 2>&1
+    elif command -v pacman >/dev/null 2>&1; then pacman -R --noconfirm rustdesk >/dev/null 2>&1; fi
+    pkill -x rustdesk >/dev/null 2>&1
+    rm -f /etc/systemd/system/rustdesk.service; systemctl daemon-reload >/dev/null 2>&1
+    rm -rf /root/.config/rustdesk /home/*/.config/rustdesk 2>/dev/null
+    command -v rustdesk >/dev/null 2>&1 && E="rustdesk не удалён ($(command -v rustdesk))"
+  fi
+  OK=true; [ -z "$E" ] || OK=false
+  J2=$(printf '{%s,"id":"%s","ok":%s,"action":"remove","msg":"%s"}' "$(auth)" "$ID" "$OK" "$(js "$E")")
+  postq "$API/api/rds/cmdresult" "$J2" >/dev/null 2>&1 || postq "$BASE/api/rds/cmdresult" "$J2" >/dev/null 2>&1
+  [ -z "$E" ] || return 0
+  rm -rf "$AKDIR"   # агент и его ключ (/usr/local/lib/rustdesk-neth или /Library/Application Support/RustDeskNETH)
+}
 # задания «Программы» из панели (установка / обновление / удаление); все значения приходят в base64
 sw_job() {
   R="$1"
@@ -122,6 +153,7 @@ if [ -n "${RD_POLL:-}" ]; then
   akey_save "$R"
   # «Обновить данные» из карточки Hardware и задания «Программы» (после задания — обновить список установленного ПО)
   case "$R" in *'"cmd":"hw"'*) RD_HW_TASK=1 RD_POLL= /bin/sh "$0" >/dev/null 2>&1; exit 0;; esac
+  case "$R" in *'"cmd":"remove"'*) remove_client; exit 0;; esac
   case "$R" in *'"job":{'*) sw_job "$R"; RD_HW_TASK=1 RD_POLL= /bin/sh "$0" >/dev/null 2>&1; exit 0;; esac
   case "$R" in
     *'"cmd":"shutdown"'*|*'"cmd":"reboot"'*)

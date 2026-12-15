@@ -41,7 +41,8 @@ def admin_users(req: Request):
         counts = {r[0]: r[1] for r in c.execute("select owner, count(*) from devices where owner<>'' group by owner")}
         groups = {}
         for un, g in c.execute("select username, group_name from user_groups order by group_name"): groups.setdefault(un, []).append(g)
-        return {"users": [user_row(r, counts, groups) for r in c.execute("select * from users order by is_admin desc, username")]}
+        return {"users": [dict(user_row(r, counts, groups), avatar=int(r["avatar_at"] or 0), avatar_src=r["avatar_src"] or "")
+                          for r in c.execute("select * from users order by is_admin desc, username")]}
 
 @router.post("/admin/api/users/{name}/groups")
 async def admin_user_groups(name: str, req: Request):
@@ -164,6 +165,7 @@ def admin_me(req: Request):
     srv = {"rds": RDS_HOST, "key": server_key()} if p["connect"] else {"rds": "", "key": ""}
     pc = power_cfg()
     return {"username": u["username"], "display_name": u["display_name"] or u["username"], "is_admin": bool(u["is_admin"]), "source": u["source"] or "local", "perms": p, "srv": srv,
+            "avatar": int(u["avatar_at"] or 0), "avatar_src": u["avatar_src"] or "",
             "power": {"shutdown_delay": pc["shutdown_delay"], "reboot_delay": pc["reboot_delay"]}}
 
 

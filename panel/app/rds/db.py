@@ -56,6 +56,8 @@ with db() as c:
     # второй фактор (TOTP) и версия сессий: смена версии мгновенно завершает все сессии пользователя
     c.execute("alter table users add column if not exists totp_secret text default ''")
     c.execute("alter table users add column if not exists totp_on int default 0")
+    for col, t in (("avatar", "text default ''"), ("avatar_type", "text default ''"), ("avatar_src", "text default ''"), ("avatar_at", "bigint default 0")):
+        c.execute(f"alter table users add column if not exists {col} {t}")   # 1.0.17: аватарка (base64), own|ad
     # вход через домен (Kerberos/SPNEGO) + ПИН: ПИН — хеш scrypt; браузер запоминается токеном (в базе только sha256)
     c.execute("alter table users add column if not exists pin_hash text default ''")
     c.execute("alter table users add column if not exists pin_fails int default 0")
@@ -90,6 +92,7 @@ with db() as c:
     c.execute("create table if not exists user_groups(username text, group_name text, primary key(username, group_name))")
     c.execute("create table if not exists audit(ts bigint, kind text, id text, peer_id text, peer_name text, ip text, action text, raw text)")
     c.execute("create table if not exists settings(k text primary key, v text)")
+    c.execute("create table if not exists sso_handoff(sha text primary key, username text, exp bigint, ip text)")   # 1.0.17: вход со страницы клиентов
     # права обычных пользователей панели (админу всё разрешено); правило можно дать пользователю или группе
     for t in ("users", "groups"):
         for col in ("can_connect", "can_password"): c.execute(f"alter table {t} add column if not exists {col} int default 0")
@@ -127,8 +130,16 @@ with db() as c:
     # 1.0.13: личные коды приглашений — у каждого пользователя свой код на каждую группу; по нему видно, кто пригласил ПК
     c.execute("create table if not exists invites(code text primary key, group_name text, username text, created_at bigint)")
     c.execute("create index if not exists invites_gu on invites(group_name, username)")
+    # 1.0.17: одноразовые приглашения. Прежние личные коды остаются многоразовыми (multi=1), новые — одноразовые по умолчанию
+    c.execute("alter table invites add column if not exists multi int default 1")
+    c.execute("alter table invites alter column multi set default 0")
+    for col in ("note", "used_by"): c.execute(f"alter table invites add column if not exists {col} text default ''")
+    for col in ("used_at", "uses", "revoked"): c.execute(f"alter table invites add column if not exists {col} bigint default 0")
     for col in ("invited_by", "invited_via"): c.execute(f"alter table devices add column if not exists {col} text default ''")
     c.execute("alter table devices add column if not exists invited_at bigint default 0")
+    c.execute("alter table devices add column if not exists removed_at bigint default 0")
+    c.execute("alter table devices add column if not exists rd_host text default ''")      # 1.0.17: на какой адрес (с портом) ходит клиент RustDesk
+    c.execute("alter table devices add column if not exists agent_host text default ''")   # … и агент — видно, кто ещё на старом адресе   # 1.0.17: клиент удалён с ПК командой из панели
     # 1.0.13: «Отозвать привязку» — агент ПК отклоняется (и своим старым ключом, и общим токеном), пока администратор не разрешит привязку
     c.execute("alter table devices add column if not exists agent_revoked int default 0")
     # 1.0.13: админы групп и права внутри группы (действуют только на ПК этой группы); отдельные таблицы —

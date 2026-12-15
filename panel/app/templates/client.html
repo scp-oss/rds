@@ -410,6 +410,41 @@
 </style>
 </head>
 <body>
+<button id="pLoginBtn" class="plogin" type="button">Войти</button>
+<div id="pLogin" class="pl-back" hidden><form class="pl-box" id="pLoginF" autocomplete="on">
+  <h3>Вход для администраторов</h3>
+  <input id="plU" name="username" autocomplete="username" placeholder="Логин" required>
+  <input id="plP" name="password" type="password" autocomplete="current-password" placeholder="Пароль" required>
+  <input id="plO" name="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA" maxlength="6" hidden>
+  <p id="plE" class="pl-err"></p>
+  <div class="pl-row"><button type="button" id="plX">Отмена</button><button type="submit" class="pl-go">Войти</button></div>
+</form></div>
+<style>
+.plogin{position:fixed;top:16px;right:18px;z-index:20;padding:7px 16px;border-radius:999px;border:1px solid var(--hairline);background:var(--surface);color:var(--text);font:inherit;font-size:14px;cursor:pointer;backdrop-filter:blur(8px)}
+.plogin:hover{background:var(--surface-hover)}
+.pl-back{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px}
+.pl-back[hidden]{display:none}
+.pl-box{width:min(340px,100%);background:var(--bg);border:1px solid var(--hairline);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.pl-box h3{font-size:17px;margin-bottom:4px}
+.pl-box input{padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);background:var(--surface);color:var(--text);font:inherit}
+.pl-box input[hidden]{display:none}
+.pl-err{color:#ff7b7b;font-size:13px;min-height:1em}
+.pl-row{display:flex;gap:8px;justify-content:flex-end}
+.pl-row button{padding:8px 16px;border-radius:10px;border:1px solid var(--hairline);background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
+.pl-row .pl-go{background:var(--accent-1);border-color:var(--accent-1);color:#fff}
+</style>
+<script>
+(()=>{const $=i=>document.getElementById(i),bk=$('pLogin');
+ $('pLoginBtn').onclick=()=>{bk.hidden=false;$('plU').focus()};$('plX').onclick=()=>{bk.hidden=true};
+ bk.addEventListener('click',e=>{if(e.target===bk)bk.hidden=true});
+ $('pLoginF').addEventListener('submit',async e=>{e.preventDefault();$('plE').textContent='';const b=e.submitter;if(b)b.disabled=true;
+  try{const r=await fetch('/api/portal/login',{method:'POST',headers:{'X-RDS':'1','Content-Type':'application/json'},body:JSON.stringify({user:$('plU').value,password:$('plP').value,otp:$('plO').value})});
+   const d=await r.json().catch(()=>({}));
+   if(r.ok&&d.go){location.href=d.go;return}
+   if(d.need_otp){$('plO').hidden=false;$('plO').focus()}
+   $('plE').textContent=typeof d.detail=='string'?d.detail:(r.status==429?'Слишком много попыток':'Ошибка входа')}
+  finally{if(b)b.disabled=false}})})();
+</script>
 
 <div class="field" id="bgField" aria-hidden="true">
   <div class="orb orb-1"></div>
@@ -571,7 +606,7 @@
       const r = await fetch('/api/invite/' + encodeURIComponent(k.slice(2)), { cache: 'no-store' });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.group) { GROUP = d.group; GKEY = d.key || k; }
-      else { GROUP = ''; GKEY = ''; const m = document.getElementById('invMsg'); if (m) { m.hidden = false; m.classList.add('bad'); m.textContent = r.status === 429 ? (d.detail || 'Слишком много попыток') : 'Ссылка приглашения больше не действует — попросите новую'; } }
+      else { GROUP = ''; GKEY = ''; const m = document.getElementById('invMsg'); if (m) { m.hidden = false; m.classList.add('bad'); m.textContent = r.status === 429 ? (d.detail || 'Слишком много попыток') : r.status === 410 && d.detail ? d.detail : 'Ссылка приглашения больше не действует — попросите новую'; } }
     } catch (e) { GROUP = ''; GKEY = ''; }
     if (typeof updateUI === 'function' && typeof currentOS !== 'undefined') updateUI(currentOS);
   }
@@ -767,8 +802,17 @@
     } catch (err) { msg.classList.add('bad'); msg.textContent = 'Нет связи с сервером — попробуйте ещё раз'; }
   });
   // сменили #группу в адресной строке — пересобрать ссылки и команды (пустой # от кнопок группу не сбрасывает)
-  window.addEventListener('hashchange', () => { const g = pageGroup(); if (g && g !== GKEY) { GROUP_SUB = ""; if (INV_KEY.test(g)) { resolveKey(g); return; } GROUP = g; GKEY = g; updateUI(currentOS); } });
-  if (INV_KEY.test(GKEY)) resolveKey(GKEY);
+  window.addEventListener('hashchange', () => { const g = pageGroup(); if (g && g !== GKEY) { GROUP_SUB = ""; if (INV_KEY.test(g)) { resolveKey(g); return; } GROUP = g; GKEY = g; updateUI(currentOS); checkGlink(g); } });
+  // 1.0.17: ссылка по названию группы работает, только если включена в настройках панели
+  async function checkGlink(g) {
+    try {
+      const r = await fetch('/api/glink/' + encodeURIComponent(g), { cache: 'no-store' }); const d = await r.json().catch(() => ({}));
+      if (!d.ok && GKEY === g) { GROUP = ''; GKEY = ''; const m = document.getElementById('invMsg');
+        if (m) { m.hidden = false; m.classList.add('bad'); m.textContent = 'Эта ссылка не действует — попросите у администратора приглашение'; }
+        if (typeof updateUI === 'function') updateUI(currentOS); }
+    } catch (e) { }
+  }
+  if (INV_KEY.test(GKEY)) resolveKey(GKEY); else if (GKEY) checkGlink(GKEY);
 
   function updateOtherLinks() {
     osLinks.forEach(link => {

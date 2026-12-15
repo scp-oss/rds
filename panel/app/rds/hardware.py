@@ -370,6 +370,7 @@ def device_hw(i: str, req: Request):
             "from_rustdesk": not d.get("hw_cpu"),
             "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(), "agent_revoked": bool(r["agent_revoked"]),
             "invited_by": r["invited_by"] or "", "invited_via": r["invited_via"] or "", "invited_at": int(r["invited_at"] or 0),
+            "cmd": r["cmd"] or "", "removed_at": int(r["removed_at"] or 0),
             **added_info(r),
             "cmd_win": f"iex ((New-Object Net.WebClient).DownloadString('{CLIENT_URL}/hw.ps1'))",
             "cmd_unix": f"curl -fsSL {CLIENT_URL}/hw.sh | sudo sh"}
