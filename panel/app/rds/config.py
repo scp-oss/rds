@@ -17,6 +17,8 @@ ADMIN_HOST = E("ADMIN_HOST", "rds.example.com")
 CLIENT_HOST = E("CLIENT_HOST", "rd.example.com")
 RDS_HOST = E("RDS_HOST", "rds.example.com")          # ID/relay сервер для клиентов (стандартные порты)
 API_URL = E("API_URL") or f"https://{ADMIN_HOST}"    # api-server в клиентах (другой адрес — если админка не на 443, напр. через CLIENT_HOST)
+# 1.0.16: адрес панели для бэкап-нод — домен админки (не гостевой CLIENT_HOST); BNODE_URL в .env переопределяет
+BNODE_URL = (E("BNODE_URL") or f"https://{ADMIN_HOST}").rstrip("/")
 CLIENT_URL = (E("CLIENT_URL") or f"https://{CLIENT_HOST}").rstrip("/")   # с портом, если страница клиентов не на 443
 ADMIN_USER = E("ADMIN_USER", "admin")
 ADMIN_PASSWORD = E("ADMIN_PASSWORD", "")

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 import hashlib, hmac, secrets
 from pathlib import Path
 from fastapi import APIRouter
-from rds.config import ADMIN_HOST, CLIENT_URL, D
+from rds.config import ADMIN_HOST, BNODE_URL, CLIENT_URL, D
 from rds.db import db
 from rds.util import body_json, clip, now
 from rds.security import _ip, admin_log, csrf, session_user, stepup
@@ -230,14 +230,14 @@ def admin_bnodes(req: Request):
         try: r["status"] = json.loads(r["status"] or "{}")
         except ValueError: r["status"] = {}
     out = sorted(OUTBOX.glob("rds-*.sql.gz.age")) if OUTBOX.is_dir() else []
-    return {"nodes": rows, "default_url": CLIENT_URL, "outbox": len(out), "outbox_newest": out[-1].name if out else "",
+    return {"nodes": rows, "default_url": BNODE_URL, "outbox": len(out), "outbox_newest": out[-1].name if out else "",
             "encrypted": bool(setting("backup_age_recipient", ""))}
 
 @router.post("/admin/api/bnodes")
 async def admin_bnode_add(req: Request):
     """Добавить бэкап-ноду {name, url}: выдать BACKUP_TOKEN (адрес панели + ключ ноды). Показывается один раз, на панели — только хеш ключа."""
     admin_only(req); csrf(req); stepup(req, "бэкап-нода: добавление"); j = await body_json(req)
-    name = clip(j.get("name"), 60).strip() or "бэкап-нода"; url = (str(j.get("url") or "").strip() or CLIENT_URL).rstrip("/")
+    name = clip(j.get("name"), 60).strip() or "бэкап-нода"; url = (str(j.get("url") or "").strip() or BNODE_URL).rstrip("/")
     if not BN_URL_RX.match(url): raise HTTPException(400, "Адрес панели — http(s)://имя-или-IP[:порт], как его видит машина ноды")
     key = secrets.token_urlsafe(32)
     with db() as c:
