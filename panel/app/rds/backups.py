@@ -5,7 +5,8 @@ import os
 import re
 from fastapi import HTTPException
 from fastapi import Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
+import hashlib, hmac, secrets
 from pathlib import Path
 from fastapi import APIRouter
 from rds.config import ADMIN_HOST, CLIENT_URL, D
@@ -171,6 +172,99 @@ def vault_files(name: str, req: Request):
     if name not in ("install.sh", "vault.py"): raise HTTPException(404)
     t = (VAULT_SRC / name).read_text(encoding="utf-8").replace("__BASE__", CLIENT_URL)
     return PlainTextResponse(t, headers={"Cache-Control": "no-store"})
+
+# ---- 1.0.15: бэкап-ноды — сами забирают зашифрованные копии с панели (адрес панели и ключ — в BACKUP_TOKEN).
+# Нода может стоять за NAT без открытых портов. Панель отдаёт только *.sql.gz.age из .outbox (его наполняет pg-backup.sh).
+OUTBOX = BACKUP_DIR / ".outbox"
+BN_FILE_RX = re.compile(r"^rds-\d{8}(-\d{4})?\.sql\.gz\.age$")
+BN_URL_RX = re.compile(r"^https?://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$")
+with db() as c:
+    c.execute("create table if not exists backup_nodes(id bigserial primary key, name text, url text, key_hash text, created_at bigint, "
+              "last_seen bigint default 0, last_ip text default '', status text default '')")
+_BN_SHA = {}
+def _bn_sha(p):
+    st = p.stat(); k = (p.name, st.st_size, int(st.st_mtime))
+    if k not in _BN_SHA:
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+        _BN_SHA[k] = h.hexdigest()
+    return _BN_SHA[k]
+
+def _bn_auth(req):
+    m = re.match(r"^Bearer (\d{1,12})\.([A-Za-z0-9_-]{20,100})$", req.headers.get("authorization", ""))
+    if not m: raise HTTPException(401, "нужен токен бэкап-ноды")
+    with db() as c: r = c.execute("select * from backup_nodes where id=?", (int(m[1]),)).fetchone()
+    if not r or not hmac.compare_digest(r["key_hash"], hashlib.sha256(m[2].encode()).hexdigest()): raise HTTPException(403, "токен отозван или неверный")
+    with db() as c: c.execute("update backup_nodes set last_seen=?, last_ip=? where id=?", (now(), _ip(req)[:64], r["id"]))
+    return r
+
+@router.get("/bnode/api/list")
+def bnode_list(req: Request):
+    _bn_auth(req); out = []
+    for p in sorted(OUTBOX.glob("rds-*.sql.gz.age")) if OUTBOX.is_dir() else []:
+        if BN_FILE_RX.match(p.name) and p.is_file():
+            st = p.stat(); out.append({"name": p.name, "size": st.st_size, "ts": int(st.st_mtime), "sha256": _bn_sha(p)})
+    return {"files": out}
+
+@router.get("/bnode/api/file/{name}")
+def bnode_file(name: str, req: Request):
+    _bn_auth(req)
+    p = OUTBOX / name
+    if not BN_FILE_RX.match(name) or not p.is_file(): raise HTTPException(404)
+    return FileResponse(p, media_type="application/octet-stream", filename=name)
+
+@router.post("/bnode/api/status")
+async def bnode_status(req: Request):
+    r = _bn_auth(req); j = await body_json(req)
+    keep = {k: j.get(k) for k in ("ok", "error", "count", "total", "free", "newest", "newest_ts", "got", "version")}
+    keep["error"] = clip(keep.get("error") or "", 300); keep["newest"] = clip(keep.get("newest") or "", 80); keep["version"] = clip(keep.get("version") or "", 20)
+    with db() as c: c.execute("update backup_nodes set status=? where id=?", (json.dumps(keep, ensure_ascii=False), r["id"]))
+    return {"ok": True}
+
+@router.get("/admin/api/bnodes")
+def admin_bnodes(req: Request):
+    admin_only(req)
+    with db() as c: rows = [dict(r) for r in c.execute("select id, name, url, created_at, last_seen, last_ip, status from backup_nodes order by id")]
+    for r in rows:
+        try: r["status"] = json.loads(r["status"] or "{}")
+        except ValueError: r["status"] = {}
+    out = sorted(OUTBOX.glob("rds-*.sql.gz.age")) if OUTBOX.is_dir() else []
+    return {"nodes": rows, "default_url": CLIENT_URL, "outbox": len(out), "outbox_newest": out[-1].name if out else "",
+            "encrypted": bool(setting("backup_age_recipient", ""))}
+
+@router.post("/admin/api/bnodes")
+async def admin_bnode_add(req: Request):
+    """Добавить бэкап-ноду {name, url}: выдать BACKUP_TOKEN (адрес панели + ключ ноды). Показывается один раз, на панели — только хеш ключа."""
+    admin_only(req); csrf(req); stepup(req, "бэкап-нода: добавление"); j = await body_json(req)
+    name = clip(j.get("name"), 60).strip() or "бэкап-нода"; url = (str(j.get("url") or "").strip() or CLIENT_URL).rstrip("/")
+    if not BN_URL_RX.match(url): raise HTTPException(400, "Адрес панели — http(s)://имя-или-IP[:порт], как его видит машина ноды")
+    key = secrets.token_urlsafe(32)
+    with db() as c:
+        nid = c.execute("insert into backup_nodes(name, url, key_hash, created_at) values(?,?,?,?) returning id",
+                        (name, url, hashlib.sha256(key.encode()).hexdigest(), now())).fetchone()["id"]
+    tok = base64.urlsafe_b64encode(json.dumps({"v": 1, "url": url, "id": nid, "key": key}, separators=(",", ":")).encode()).decode().rstrip("=")
+    admin_log(session_user(req)["username"], _ip(req), f"бэкап-нода «{name}» добавлена ({url})")
+    env = f"BACKUP_TOKEN={tok}\n"
+    return {"ok": True, "id": nid, "token": tok, "env": env, "compose": (NODE_SRC / "compose.yaml").read_text(encoding="utf-8"),
+            "note": "Токен показан один раз: в нём ключ ноды. Потерян — удалите ноду и добавьте заново."}
+
+@router.delete("/admin/api/bnodes/{nid}")
+def admin_bnode_delete(nid: int, req: Request):
+    """Отозвать ноду: её токен перестаёт работать (уже скачанные копии на ней остаются)."""
+    admin_only(req); csrf(req); stepup(req, "бэкап-нода: удаление")
+    with db() as c:
+        r = c.execute("select name from backup_nodes where id=?", (nid,)).fetchone()
+        if not r: raise HTTPException(404)
+        c.execute("delete from backup_nodes where id=?", (nid,))
+    admin_log(session_user(req)["username"], _ip(req), f"бэкап-нода «{r['name']}» отозвана"); return {"ok": True}
+
+NODE_SRC = Path(__file__).resolve().parent.parent / "backup_node"
+@router.get("/bnode/{name}")
+def bnode_files(name: str):
+    """compose.yaml бэкап-ноды (без секретов) — для ручной установки: curl …/bnode/compose.yaml."""
+    if name != "compose.yaml": raise HTTPException(404)
+    return PlainTextResponse((NODE_SRC / name).read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 @router.get("/admin/api/backups")
 def admin_backups(req: Request):

@@ -61,6 +61,11 @@ while :; do
 done
 # внешние хранилища (только зашифрованные копии)
 [ -f "$C/.vault/vaults.json" ] && /usr/bin/python3 /opt/RDS/vault-push.py "$D" || true
+# 1.0.15: .outbox — последние 5 зашифрованных копий для бэкап-нод (панель видит его как /data/backup/.outbox)
+O="$C/.outbox"; mkdir -p "$O"; chmod 700 "$O"
+KEEP5=$(ls -1t "$D"/rds-*.sql.gz.age 2>/dev/null | head -5 || true)
+for f in $KEEP5; do b=$(basename "$f"); [ -f "$O/$b" ] || { ln "$f" "$O/$b" 2>/dev/null || cp -p "$f" "$O/$b"; }; done
+for f in "$O"/rds-*.sql.gz.age; do [ -e "$f" ] || continue; echo "$KEEP5" | grep -qx "$D/$(basename "$f")" || rm -f "$f"; done
 # список копий и свободное место — для панели
 FREE=$(df -B1 --output=avail "$D" 2>/dev/null | tail -1 | tr -dc 0-9)
 { printf '{"dir":"%s","warn":"%s","free":%s,"files":[' "$D" "$ERR" "${FREE:-0}"; n=0

@@ -1,0 +1,20 @@
+# Бэкап-нода RDS. Токен берётся в панели: ☰ → Резервные копии → Шифрование и хранилища → Бэкап-ноды → Добавить.
+#   BACKUP_TOKEN=… в .env рядом с этим файлом, затем: docker compose up -d
+# Портов не открывает: нода сама ходит к панели (адрес — внутри токена) и забирает новые копии.
+services:
+  rds-backup-node:
+    image: ${NODE_IMAGE:-scposs/rds-backup-node:latest}
+    container_name: rds-backup-node
+    environment:
+      BACKUP_TOKEN: ${BACKUP_TOKEN:?вставьте BACKUP_TOKEN из панели RDS в .env}
+      NODE_INTERVAL_MIN: ${NODE_INTERVAL_MIN:-15}
+      NODE_KEEP_DAYS: ${NODE_KEEP_DAYS:-90}
+      NODE_MAX_MB: ${NODE_MAX_MB:-51200}
+    volumes:
+      - ${NODE_DIR:-./data}:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: "5m", max-file: "2"}}

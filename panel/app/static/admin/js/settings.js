@@ -221,7 +221,7 @@ async function apitOpen(newTok){sideClose();let d;try{d=await api('/admin/api/ap
 $('#apitBtn').onclick=()=>apitOpen();$('#apitx').onclick=()=>{$('#apitm').classList.remove('on');$('#apitc').innerHTML=''};
 
 // ---------------- шифрование копий и внешние хранилища rds-vault
-async function vlOpen(){sideClose();let d;try{d=await api('/admin/api/vaults')}catch(_){toast('Ошибка');return}const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
+async function vlOpen(){sideClose();let d,bn;try{[d,bn]=await Promise.all([api('/admin/api/vaults'),api('/admin/api/bnodes')])}catch(_){toast('Ошибка');return}const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
  const rows=d.vaults.map(v=>{const s=v.status||{};const st=!s.checked?'<span class="mut">ещё не проверялось</span>':s.ok?`<span style="color:var(--ok)">● в сети</span> · копий ${s.count}, ${fmtSz(s.total||0)}, свободно ${fmtSz(s.free||0)} · последняя отправка ${t(s.last_ts)}`:`<span style="color:var(--err)">● ошибка</span>: ${e(s.error||'')}`;
   return `<tr><td>${e(v.name)}</td><td class="id" style="font-size:13px">${e(v.host)}:${v.port}</td><td style="font-size:13px">${st}</td><td><button class="d" data-vd="${v.id}">✕</button></td></tr>`}).join('')||'<tr><td colspan="4" class="mut">Хранилищ нет</td></tr>';
  $('#vlc').innerHTML=`<h3>Шифрование и внешние хранилища копий</h3>
@@ -229,8 +229,16 @@ async function vlOpen(){sideClose();let d;try{d=await api('/admin/api/vaults')}c
  <p><button id="vlKey" ${d.encrypted?'':'class="p"'}>${d.encrypted?'Заменить ключ…':'Создать ключ шифрования'}</button></p><div id="vlKeyOut"></div>
  <h4>2. Хранилища</h4><p class="mut">Сервер RDS после каждой копии отправляет её (уже зашифрованной) во все хранилища по взаимному TLS. Хранилище умеет только принять файл и показать список — удалить копии по сети нельзя, старые оно чистит само.</p>
  <div class="tw"><table class="hwt"><thead><tr><th>Имя</th><th>Адрес</th><th>Состояние</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
- <div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Имя<input type="text" id="vlN" placeholder="Сервер копий, диск 1 ТБ"></label><label>Адрес (IP или имя)<input type="text" id="vlH" placeholder="192.168.1.20"></label><label>Порт<input type="number" id="vlP" value="8743"></label><label>Каталог на той машине<input type="text" id="vlD" placeholder="/mnt/disk/rds-vault"></label><button class="p" id="vlAdd" type="button">Добавить</button></div><div id="vlOut"></div>`;
+ <div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));display:grid;gap:8px;margin-top:10px"><label>Имя<input type="text" id="vlN" placeholder="Сервер копий, диск 1 ТБ"></label><label>Адрес (IP или имя)<input type="text" id="vlH" placeholder="192.168.1.20"></label><label>Порт<input type="number" id="vlP" value="8743"></label><label>Каталог на той машине<input type="text" id="vlD" placeholder="/mnt/disk/rds-vault"></label><button class="p" id="vlAdd" type="button">Добавить</button></div><div id="vlOut"></div>
+ <h4>3. Бэкап-ноды</h4><p class="mut">Нода ставится на любую машину (можно за NAT, без открытых портов): docker compose + токен отсюда. Она сама ходит к панели по адресу из токена каждые 15 минут и забирает новые зашифрованные копии (последние 5 лежат наготове), старые чистит сама.${bn.encrypted?'':' <b>Сначала создайте ключ шифрования (п. 1): незашифрованные копии нодам не отдаются.</b>'}</p>
+ <div class="tw"><table class="hwt"><thead><tr><th>Имя</th><th>Адрес панели в токене</th><th>Состояние</th><th></th></tr></thead><tbody id="bnBody">${bnRows(bn)}</tbody></table></div>
+ <div class="adf" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr));display:grid;gap:8px;margin-top:10px"><label>Имя<input type="text" id="bnN" placeholder="Бэкап в офисе, NAS"></label><label>Адрес панели для ноды<input type="text" id="bnU" value="${e(bn.default_url||'')}" title="Внешний (как видят ПК) или локальный адрес панели — как до неё достучится машина ноды"></label><button class="p" id="bnAdd" type="button">Добавить ноду</button></div><div id="bnOut"></div>`;
  $('#vlm').classList.add('on')}
+function bnRows(bn){const e=esc,t=x=>x?new Date(x*1000).toLocaleString('ru-RU'):'—';
+ return bn.nodes.map(n=>{const s=n.status||{},old=n.last_seen&&Date.now()/1000-n.last_seen>3*3600;
+  const st=!n.last_seen?'<span class="mut">ещё не подключалась</span>':s.ok&&!old?`<span style="color:var(--ok)">● на связи</span> ${t(n.last_seen)} · копий ${s.count||0}, ${fmtSz(s.total||0)}, свободно ${fmtSz(s.free||0)} · свежая ${e(s.newest||'—')}`
+   :`<span style="color:var(--err)">● ${old?'давно не было связи':'ошибка'}</span> ${t(n.last_seen)}${s.error?': '+e(s.error):''}`;
+  return `<tr><td>${e(n.name)}</td><td class="id" style="font-size:13px">${e(n.url)}</td><td style="font-size:13px">${st}${n.last_ip?` <span class="mut">· ${e(n.last_ip)}</span>`:''}</td><td><button class="d" data-bnd="${n.id}" title="Отозвать токен ноды">✕</button></td></tr>`}).join('')||'<tr><td colspan="4" class="mut">Нод нет</td></tr>'}
 $('#bkVault').onclick=vlOpen;$('#vlx').onclick=()=>$('#vlm').classList.remove('on');
 $('#vlc').addEventListener('click',async e=>{const b=e.target;
  if(b.id=='vlKey'){if(b.textContent.startsWith('Заменить')&&!confirm('Заменить ключ? Новые копии будут шифроваться новым ключом; для старых копий нужен СТАРЫЙ закрытый ключ — не выбрасывайте его.'))return;
@@ -241,6 +249,14 @@ $('#vlc').addEventListener('click',async e=>{const b=e.target;
   const r=await fetch('/admin/api/vaults',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
   $('#vlOut').innerHTML=`<div style="border:2px solid var(--warn);border-radius:10px;padding:10px;margin:8px 0"><b>Выполните на машине хранилища</b> (команда показана один раз: в ней закрытый ключ хранилища):<div class="cmdl"><code id="vlCmd">${esc(d.install)}</code><button type="button" id="vlCp">Копировать</button></div><p class="mut">${esc(d.note)}</p></div>`;
   $('#vlCp').onclick=()=>copy(d.install,'Команда скопирована');return}
+ if(b.id=='bnAdd'){const r=await fetch('/admin/api/bnodes',{method:'POST',headers:H,body:JSON.stringify({name:$('#bnN').value.trim(),url:$('#bnU').value.trim()})});const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
+  $('#bnOut').innerHTML=`<div style="border:2px solid var(--warn);border-radius:10px;padding:10px;margin:8px 0"><b>На машине ноды</b> (нужен Docker) — в пустой папке два файла и запуск. ${esc(d.note)}
+   <p style="margin:8px 0 2px"><b>.env</b></p><div class="cmdl"><code>${esc(d.env.trim())}</code><button type="button" id="bnCpE">Копировать</button></div>
+   <p style="margin:8px 0 2px"><b>compose.yaml</b></p><pre style="max-height:220px">${esc(d.compose)}</pre><button type="button" id="bnCpC">Копировать compose.yaml</button>
+   <p style="margin:8px 0 2px"><b>Запуск</b></p><div class="cmdl"><code>docker compose up -d && docker logs -f rds-backup-node</code></div></div>`;
+  $('#bnCpE').onclick=()=>copy(d.env.trim(),'.env скопирован');$('#bnCpC').onclick=()=>copy(d.compose,'compose.yaml скопирован');
+  try{const bn=await api('/admin/api/bnodes');$('#bnBody').innerHTML=bnRows(bn)}catch(_){}return}
+ if(b.dataset.bnd&&confirm('Отозвать ноду? Её токен перестанет работать; уже скачанные копии на ней останутся.')){const r=await fetch('/admin/api/bnodes/'+b.dataset.bnd,{method:'DELETE',headers:H});toast(r.ok?'Нода отозвана':'Ошибка '+r.status);vlOpen();return}
  if(b.dataset.vd&&confirm('Убрать хранилище из рассылки? Уже отправленные копии в нём останутся.')){const r=await fetch('/admin/api/vaults/'+b.dataset.vd,{method:'DELETE',headers:H});toast(r.ok?'Убрано':'Ошибка '+r.status);vlOpen()}});
 
 // ---------------- 1.0.13: права в группах (админ панели — все группы и назначение админов групп; админ группы — свои группы)
