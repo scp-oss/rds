@@ -106,3 +106,21 @@ function sortHdr(){document.querySelectorAll('th[data-sort]').forEach(t=>{t.clas
 let ME={username:'',is_admin:false,perms:{}},ADM=false;
 const IC={conn:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>',
  lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'};
+
+// ---- 1.0.14: полоса прокрутки широких таблиц у нижнего края экрана.
+// Под каждой .tw, которая шире экрана, — .twbar (position:sticky; bottom:0): видна, пока таблица
+// на экране, даже если её низ далеко внизу. Прокрутка .twbar и таблицы синхронизирована в обе стороны.
+(function(){
+ const B=new WeakMap(),ro=window.ResizeObserver?new ResizeObserver(es=>es.forEach(e=>upd(e.target.closest?e.target.closest('.tw'):e.target))):null;
+ function upd(tw){const o=tw&&B.get(tw);if(!o)return;const need=tw.scrollWidth>tw.clientWidth+1&&tw.offsetParent!==null;
+  const set=(el,k,v)=>{if(el.style[k]!==v)el.style[k]=v};set(o.bar,'display',need?'':'none');if(tw.classList.contains('hasbar')!==need)tw.classList.toggle('hasbar',need);if(!need)return;
+  set(o.sp,'width',tw.scrollWidth+'px');set(o.bar,'width',tw.offsetWidth+'px');if(Math.abs(o.bar.scrollLeft-tw.scrollLeft)>1)o.bar.scrollLeft=tw.scrollLeft}
+ function attach(tw){if(B.has(tw))return;const bar=document.createElement('div'),sp=document.createElement('div');bar.className='twbar';bar.setAttribute('aria-hidden','true');bar.appendChild(sp);tw.after(bar);
+  B.set(tw,{bar,sp});
+  bar.addEventListener('scroll',()=>{if(Math.abs(tw.scrollLeft-bar.scrollLeft)>1)tw.scrollLeft=bar.scrollLeft},{passive:true});
+  tw.addEventListener('scroll',()=>{if(Math.abs(bar.scrollLeft-tw.scrollLeft)>1)bar.scrollLeft=tw.scrollLeft},{passive:true});
+  if(ro){ro.observe(tw);if(tw.firstElementChild)ro.observe(tw.firstElementChild)}upd(tw)}
+ let q=0;function scan(){q=0;document.querySelectorAll('.tw').forEach(tw=>{if(!B.has(tw))attach(tw);else{const o=B.get(tw);if(o.bar.previousElementSibling!==tw)tw.after(o.bar);upd(tw)}})}
+ const later=()=>{if(!q)q=requestAnimationFrame(scan)};
+ new MutationObserver(later).observe(document.body,{childList:true,subtree:true});   // показ/скрытие вкладок ловит ResizeObserver
+ addEventListener('resize',later);later()})();

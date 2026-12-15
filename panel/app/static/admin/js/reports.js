@@ -8,7 +8,7 @@ async function repTab(){try{REP=await api('/admin/api/reports')}catch(_){toast('
  const opt=(id,vals,first)=>{const el=$(id),cur=el.value;el.innerHTML=first+vals.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');el.value=vals.includes(cur)?cur:''};
  opt('#rGrp',[...new Set(REP.rows.flatMap(r=>r.groups?r.groups.split(', '):[]))].sort((a,b)=>a.localeCompare(b,'ru')),'<option value="">Все группы</option>');
  opt('#rLoc',[...new Set(REP.rows.map(r=>r.location).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')),'<option value="">Любая локация</option>');
- const grp=(t,hw)=>`<div class="rh">${t}</div>`+REP.fields.filter(f=>f.hw==hw).map(f=>`<label><input type="checkbox" data-rk="${f.k}"${RSEL.includes(f.k)?' checked':''}>${esc(f.t)}</label>`).join('');
+ const grp=(t,hw)=>`<div class="popH">${t}</div>`+REP.fields.filter(f=>f.hw==hw).map(f=>`<label class="popF"><input type="checkbox" data-rk="${f.k}"${RSEL.includes(f.k)?' checked':''}>${esc(f.t)}</label>`).join('');
  $('#rColL').innerHTML=grp('Комплектующие',true)+grp('Сведения о ПК',false);
  document.querySelectorAll('#rMode button').forEach(b=>b.classList.toggle('on',b.dataset.m==RMODE));repHead()}
 function repSave(){try{localStorage.setItem('rds_repcols',JSON.stringify(RSEL));localStorage.setItem('rds_repmode',RMODE)}catch(_){}}
@@ -27,13 +27,22 @@ function repHead(){const cols=repCols(),batch=RMODE=='batch',dl=k=>[...new Set(R
  $('#rHead').innerHTML=batch?`<th>Кол-во</th>${th}<th>Компьютеры</th>`:th;
  $('#rFlt').innerHTML=cols.length?(batch?`<th></th>${tf}<th></th>`:tf):'';repDraw()}
 function repDraw(){const d=repData(),batch=RMODE=='batch',nf=Object.entries(RFLT).filter(([k,v])=>v&&RSEL.includes(k)).length;
- $('#rHint').textContent=(batch?'Партии: ПК с одинаковыми значениями всех отмеченных столбцов собраны в одну строку. Для партий отмечайте только комплектующие — имя ПК, IP и MAC у всех разные.':'Каждый ПК отдельной строкой. Отметьте столбцы слева; выбор запоминается.')+' Под заголовками — фильтры по значениям (например, процессор «i5-10400»); CSV выгружает то, что осталось после фильтров.';
+ $('#rHint').textContent=(batch?'Партии: ПК с одинаковыми значениями всех отмеченных столбцов собраны в одну строку. Для партий отмечайте только комплектующие — имя ПК, IP и MAC у всех разные.':'Каждый ПК отдельной строкой. Столбцы выбираются кнопкой «Столбцы ▾»; выбор запоминается.')+' Под заголовками — фильтры по значениям (например, процессор «i5-10400»); CSV выгружает то, что осталось после фильтров.';
  $('#rCnt').textContent=(batch?`партий: ${d.n} · ПК: ${d.pcs}`:`ПК: ${d.n}`)+(nf?` · фильтров: ${nf}`:'');$('#rFClr').hidden=!nf;
  $('#rBody').innerHTML=d.rows.length?d.rows.map(r=>'<tr>'+r.map((v,i)=>batch&&i==0?`<td class="rcnt">${v}</td>`:batch&&i==r.length-1?`<td class="rpcs">${esc(v)}</td>`:`<td>${esc(v)||'<span class="mut">—</span>'}</td>`).join('')+'</tr>').join(''):`<tr><td colspan="${d.head.length||1}" class="mut">Нет ПК под выбранные фильтры</td></tr>`}
 $('#rFlt').addEventListener('input',e=>{const k=e.target.dataset.rf;if(!k)return;RFLT[k]=e.target.value.trim();repDraw()});
 $('#rFClr').onclick=()=>{RFLT={};repHead()};
 $('#rColL').addEventListener('change',e=>{const k=e.target.dataset.rk;if(!k)return;RSEL=e.target.checked?[...RSEL,k]:RSEL.filter(x=>x!=k);RSEL=REP.fields.map(f=>f.k).filter(x=>RSEL.includes(x));repSave();repHead()});
 const rSet=ks=>{RSEL=ks;repSave();document.querySelectorAll('#rColL input').forEach(i=>i.checked=RSEL.includes(i.dataset.rk));repHead()};
+// 1.0.14: выбор столбцов — выпадающий список с чекбоксами (как «Столбцы ▾» в «Устройствах»)
+function rColClose(){const p=$('#rColPop');if(p.hidden)return;p.hidden=true;document.removeEventListener('mousedown',rColOut,true)}
+function rColOut(ev){const p=$('#rColPop');if(!p.contains(ev.target)&&!ev.target.closest('#rColBtn'))rColClose()}
+$('#rColBtn').onclick=e=>{const p=$('#rColPop');if(!p.hidden){rColClose();return}
+ p.hidden=false;const r=e.currentTarget.getBoundingClientRect();p.style.position='fixed';
+ p.style.left=Math.max(8,Math.min(r.left,innerWidth-Math.min(300,innerWidth-16)-8))+'px';p.style.top=(r.bottom+4)+'px';p.style.maxHeight=Math.max(160,innerHeight-r.bottom-16)+'px';
+ setTimeout(()=>document.addEventListener('mousedown',rColOut,true),0)};
+$('#rColOk').onclick=rColClose;
+document.addEventListener('keydown',e=>{if(e.key=='Escape')rColClose()});
 $('#rAll').onclick=()=>rSet(REP.fields.map(f=>f.k));$('#rHw').onclick=()=>rSet(REP.fields.filter(f=>f.hw).map(f=>f.k));$('#rNone').onclick=()=>rSet([]);
 ['rGrp','rOs','rLoc'].forEach(id=>$('#'+id).addEventListener('change',repDraw));
 $('#rMode').addEventListener('click',e=>{const b=e.target.closest('button[data-m]');if(!b)return;RMODE=b.dataset.m;repSave();document.querySelectorAll('#rMode button').forEach(x=>x.classList.toggle('on',x==b));repHead()});
