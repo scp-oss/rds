@@ -218,3 +218,11 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 .ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;object-fit:cover;vertical-align:middle;color:#fff;font-size:10px;font-weight:700;flex:none}
 .avaBig .ava{width:96px;height:96px;font-size:34px}
 #meName{display:inline-flex;gap:6px;align-items:center}
+
+/* 1.0.19: хранилище ПО */
+.sft tbody tr.sfr{cursor:default;user-select:none}
+.sft tbody tr.sel td{background:rgba(66,133,244,.14)}
+.sfm{position:fixed;z-index:60;min-width:190px;padding:4px;display:flex;flex-direction:column}
+.sfm button{text-align:left;border:0;background:none;padding:7px 10px;border-radius:6px}
+.sfm button:hover{background:rgba(127,127,127,.15)}
+#tabSoft.drop{outline:2px dashed #4285f4;outline-offset:4px;border-radius:8px}

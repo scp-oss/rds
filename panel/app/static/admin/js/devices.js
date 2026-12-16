@@ -263,14 +263,14 @@ function pwCopy(v){const ok=()=>toast('Скопировано');if(navigator.cli
 function pwShow(title,hint,pw){$('#pwshowT').textContent=title;$('#pwshowH').textContent=hint||'';$('#pwshowV').value=pw;$('#pwshow').classList.add('on');setTimeout(()=>$('#pwshowV').select(),50)}
 $('#uPwGen').onclick=uPwGen;$('#uPwCp').onclick=()=>{const v=$('#uPw').value;if(v)pwCopy(v)};
 $('#pwshowCp').onclick=()=>pwCopy($('#pwshowV').value);$('#pwshowx').onclick=()=>{$('#pwshow').classList.remove('on');$('#pwshowV').value=''};
-const TABS={sets:'tabSets',rep:'tabRep',sDict:'tabSDict',dev:'tabDev',usr:'tabUsr',grp:'tabGrp',role:'tabRole',sw:'tabSw',ad:'tabAd',sView:'tabSView',sConn:'tabSConn',sAgent:'tabSAgent',sBk:'tabSBk',sPwr:'tabSPwr',sInst:'tabSInst',sPlug:'tabSPlug',sTime:'tabSTime'};
+const TABS={sets:'tabSets',rep:'tabRep',soft:'tabSoft',sDict:'tabSDict',dev:'tabDev',usr:'tabUsr',grp:'tabGrp',role:'tabRole',sw:'tabSw',ad:'tabAd',sView:'tabSView',sConn:'tabSConn',sAgent:'tabSAgent',sBk:'tabSBk',sPwr:'tabSPwr',sInst:'tabSInst',sPlug:'tabSPlug',sTime:'tabSTime'};
 function sideOpen(on){$('#side').classList.toggle('on',on);$('#scrim').classList.toggle('on',on);$('#menuBtn').setAttribute('aria-expanded',on)}
 function sideClose(){sideOpen(false)}
 document.querySelectorAll('.tabs.main button').forEach(b=>b.onclick=()=>{const t=b.dataset.tab;if(typeof paneOff=='function')paneOff();if(typeof gmHide=='function')gmHide();navPush({tab:t});document.querySelectorAll('.tabs.main button').forEach(x=>x.classList.toggle('on',x==b));
  for(const k in TABS){const el=$('#'+TABS[k]);if(el)el.hidden=k!=t}
  const tt=(b.querySelector('span')||b).textContent;$('#ttl').textContent=tt;document.title=(NEW&&NEW.size&&t=='dev'?'('+NEW.size+') ':'')+'RDS · '+tt.toLowerCase();
  $('#q').style.display=t=='dev'?'':'none';$('#hdrOs').hidden=t!='sw';sideClose();try{localStorage.setItem('rds_tab',t)}catch(e){}
- if(t=='role')roleTab();if(t=='sPlug')plTab();if(t=='sTime')tmoTab();if(t=='rep')repTab();if(t=='sDict')dictTab();if(t=='sw'){swTab();if(!window.SWST0){window.SWST0=1;let v='';try{v=localStorage.getItem('rds_swst')||''}catch(e){}const sb=v&&v!='inv'&&$('#swTabs [data-st='+v+']');if(sb)sb.click()}}if(t=='ad')adLoad();if(t=='grp')grpTab();if(t=='usr'){users();tokens()}if(t=='sBk'&&ADM)bkLoad()});
+ if(t=='role')roleTab();if(t=='sPlug')plTab();if(t=='sTime')tmoTab();if(t=='rep')repTab();if(t=='soft')softTab();if(t=='sDict')dictTab();if(t=='sw'){swTab();if(!window.SWST0){window.SWST0=1;let v='';try{v=localStorage.getItem('rds_swst')||''}catch(e){}const sb=v&&v!='inv'&&$('#swTabs [data-st='+v+']');if(sb)sb.click()}}if(t=='ad')adLoad();if(t=='grp')grpTab();if(t=='usr'){users();tokens()}if(t=='sBk'&&ADM)bkLoad()});
 const MQS=matchMedia('(max-width:760px)');
 function miniSet(on){$('#app').classList.toggle('mini',on);$('#menuBtn').title=on?'Развернуть меню':'Свернуть меню';try{localStorage.setItem('rds_mini',on?'1':'')}catch(e){}}
 try{if(localStorage.getItem('rds_mini'))miniSet(true)}catch(e){}

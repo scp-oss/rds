@@ -93,9 +93,11 @@ def _next_job(c, i):
     if c.execute("select 1 from sw_jobs where device_id=? and status='running'", (i,)).fetchone(): return None
     j = c.execute("select * from sw_jobs where device_id=? and status='queued' order by id limit 1", (i,)).fetchone()
     if not j: return None
-    tmo = job_tmo()
-    c.execute("update sw_jobs set status='running', started_at=?, tmo=? where id=?", (now(), tmo, j["id"]))
     sp = json.loads(j["spec"] or "{}")
+    tmo = job_tmo()
+    try: tmo = max(tmo, min(480, int(sp.get("tmo") or 0)))   # плагин может просить больше (установка Office)
+    except (TypeError, ValueError): pass
+    c.execute("update sw_jobs set status='running', started_at=?, tmo=? where id=?", (now(), tmo, j["id"]))
     if sp.get("action") in ("install", "upgrade") and j["package_id"]:   # имя программы ещё не известно → запомнить, что стоит до установки
         p = c.execute("select detect_name from sw_packages where id=?", (j["package_id"],)).fetchone()
         r = c.execute("select software from devices where id=?", (i,)).fetchone()
@@ -103,7 +105,8 @@ def _next_job(c, i):
             c.execute("update sw_jobs set sw_before=? where id=?", (json.dumps(_sw_names(r["software"]), ensure_ascii=False), j["id"]))
     url = f"{API_URL}/api/rds/pkgfile/{j['id']}/{j['secret']}" if sp.get("file") else (sp.get("src") if re.match(r"^https?://", sp.get("src") or "") else "")
     out = {"id": str(j["id"]), "act": sp.get("action", ""), "kind": sp.get("kind", ""), "sha": sp.get("sha", ""), "fname": sp.get("fname", ""), "tmo": str(tmo)}
-    for k in ("src", "args", "ukind", "uargs", "name", "cfg", "post"): out[k + "_b64"] = _b64(sp.get(k))
+    soft = f"{API_URL}/api/rds/soft/{j['id']}/{j['secret']}"   # хранилище ПО для этого задания (действует, пока задание выполняется)
+    for k in ("src", "args", "ukind", "uargs", "name", "cfg", "post"): out[k + "_b64"] = _b64(str(sp.get(k) or "").replace("%RDS_SOFT%", soft))
     out["url_b64"] = _b64(url)
     return out
 

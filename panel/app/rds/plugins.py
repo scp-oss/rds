@@ -43,6 +43,7 @@ def plugin_check(p):
         sc = [k for k in ("windows", "linux", "mac") if a.get(k)]
         if not sc: return f"у действия {a.get('id')} нет сценария ни для одной ОС (windows / linux / mac)"
         if any(not isinstance(a[k], str) or len(a[k]) > 100000 for k in sc): return f"сценарий действия {a.get('id')}: строка до 100 КБ"
+        if a.get("tmo") is not None and not (isinstance(a["tmo"], int) and 5 <= a["tmo"] <= 480): return f"tmo действия {a.get('id')}: минуты 5–480"
     return ""
 
 def plugins_load():
@@ -161,7 +162,7 @@ async def plugin_run(pid: str, aid: str, req: Request):
             src = a.get(plat) if plat else ""
             if not src: skipped.append(d["hostname"] or i); continue
             spec = {"kind": "ps1" if plat == "windows" else "script", "action": "install", "src": src, "args": "", "ukind": "", "uargs": "",
-                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}', "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}"}
+                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}', "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}", "tmo": int(a.get("tmo") or 0)}
             c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,?,?,?,?,?)",
                       (i, None, spec["name"], "plugin", "queued", secrets_token(16), json.dumps(spec, ensure_ascii=False), u["username"], now()))
             made += 1

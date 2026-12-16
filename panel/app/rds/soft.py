@@ -1,0 +1,219 @@
+"""RDS-панель: хранилище ПО — папка на сервере с дистрибутивами (Office, базовый софт).
+Админка: просмотр и скачивание (право soft), загрузка частями, папки, распаковка zip, удаление (право soft_up).
+Агенты: файлы и список папки по ссылке задания — только пока задание выполняется (как pkgfile);
+в сценарии плагина подставляется %RDS_SOFT% → адрес хранилища для этого задания."""
+import os
+import re
+import shutil
+import threading
+import time
+import zipfile
+from pathlib import Path
+from urllib.parse import quote
+from fastapi import HTTPException
+from fastapi import Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import APIRouter
+from rds.config import API_URL, D
+from rds.db import db
+from rds.util import body_json, clip, now
+from rds.security import _ip, admin_log, csrf, stepup
+from rds.panel_auth import need_perm, PERM_KEYS
+
+router = APIRouter()
+
+SOFT = D / "soft"
+SOFT.mkdir(parents=True, exist_ok=True)
+UP_TMP = D / "soft-up"   # недокачанные загрузки (вне хранилища — агенты их не видят)
+UP_TMP.mkdir(parents=True, exist_ok=True)
+CHUNK_MAX = 32 << 20
+PERM_KEYS["soft"] = "Хранилище ПО: просмотр и скачивание"
+PERM_KEYS["soft_up"] = "Хранилище ПО: загрузка, папки, распаковка, удаление"
+NAME_RX = re.compile(r'^[^\\/:*?"<>|\x00-\x1f]{1,200}$')
+
+def _rel(p):
+    """Путь из запроса → (абсолютный путь внутри хранилища, нормализованный относительный). Выход за пределы — 400."""
+    p = str(p or "").replace("\\", "/").strip("/")
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if any(x == ".." or not NAME_RX.match(x) or x.startswith(".") for x in parts): raise HTTPException(400, "Недопустимый путь")
+    full = SOFT.joinpath(*parts) if parts else SOFT
+    try: full.resolve().relative_to(SOFT.resolve())
+    except ValueError: raise HTTPException(400, "Недопустимый путь")
+    return full, "/".join(parts)
+
+def _dir_size(p):
+    t = 0
+    for r, _, fs in os.walk(p):
+        for f in fs:
+            try: t += os.path.getsize(os.path.join(r, f))
+            except OSError: pass
+    return t
+
+def _view(req):
+    """Просмотр и скачивание: право soft или soft_up (кто загружает, тот и видит)."""
+    try: return need_perm(req, "soft", glob=True)
+    except HTTPException as e:
+        if e.status_code != 403: raise
+        return need_perm(req, "soft_up", glob=True)
+
+TASKS = {}   # распаковка: id → {path, done, total, err, fin}
+_tl = threading.Lock()
+
+@router.get("/admin/api/soft")
+def soft_list(req: Request, path: str = ""):
+    u = _view(req)
+    full, rel = _rel(path)
+    if not full.is_dir(): raise HTTPException(404, "Папки нет")
+    items = []
+    for e in sorted(full.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        if e.name.startswith(".") or e.is_symlink(): continue
+        st = e.stat()
+        items.append({"name": e.name, "dir": e.is_dir(), "size": st.st_size if e.is_file() else None, "mtime": int(st.st_mtime)})
+    du = shutil.disk_usage(SOFT)
+    from rds.panel_auth import perms as _perms
+    can_up = bool(u["is_admin"] or _perms(u).get("soft_up"))
+    with _tl: tasks = [dict(v, id=k) for k, v in TASKS.items() if not v.get("fin") or v["fin"] > time.time() - 60]
+    return {"path": rel, "items": items, "free": du.free, "total": du.total, "can_up": can_up, "tasks": tasks}
+
+@router.get("/admin/api/soft/size")
+def soft_size(req: Request, path: str = ""):
+    _view(req); full, _ = _rel(path)
+    if not full.exists(): raise HTTPException(404)
+    return {"size": _dir_size(full) if full.is_dir() else full.stat().st_size}
+
+@router.get("/admin/api/soft/dl")
+def soft_dl(req: Request, path: str):
+    u = _view(req); full, rel = _rel(path)
+    if not full.is_file(): raise HTTPException(404, "Файла нет")
+    if "range" not in {k.lower() for k in req.headers.keys()}: admin_log(u["username"], _ip(req), "хранилище ПО: скачивание", rel)
+    return FileResponse(full, filename=full.name, media_type="application/octet-stream")
+
+@router.post("/admin/api/soft/upload")
+async def soft_upload(req: Request, path: str = "", name: str = "", offset: int = 0, total: int = 0):
+    """Загрузка частями (до 32 МБ): тело — байты части; offset — с какого байта; total — размер файла.
+    Последняя часть переносит файл в хранилище. Ответ: сколько байт уже принято (для докачки после обрыва)."""
+    u = need_perm(req, "soft_up", glob=True); csrf(req)
+    full, rel = _rel(path)
+    if not full.is_dir(): raise HTTPException(404, "Папки нет")
+    if not NAME_RX.match(name or "") or name.startswith(".") or name in ("..",): raise HTTPException(400, "Недопустимое имя файла")
+    if total < 0 or offset < 0 or offset > total: raise HTTPException(400)
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", f"{u['username']}__{rel}__{name}__{total}")[:240]
+    part = UP_TMP / key
+    have = part.stat().st_size if part.exists() else 0
+    if offset != have:   # клиент спрашивает, сколько уже есть (или прислал не ту часть)
+        return {"ok": False, "have": have}
+    if offset == 0 and total > shutil.disk_usage(SOFT).free - (1 << 30): raise HTTPException(507, "Не хватает места на сервере")
+    body = await req.body()
+    if len(body) > CHUNK_MAX: raise HTTPException(413, "Часть больше 32 МБ")
+    if offset + len(body) > total: raise HTTPException(400, "Лишние данные")
+    with open(part, "ab") as f: f.write(body)
+    have += len(body)
+    if have == total:
+        dst = full / name
+        if dst.is_dir(): part.unlink(missing_ok=True); raise HTTPException(409, "Есть папка с таким именем")
+        os.replace(part, dst)
+        admin_log(u["username"], _ip(req), "хранилище ПО: загрузка", f"{rel}/{name}".strip("/") + f" ({total} Б)")
+        return {"ok": True, "have": have, "done": True}
+    return {"ok": True, "have": have}
+
+@router.post("/admin/api/soft/mkdir")
+async def soft_mkdir(req: Request):
+    u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
+    full, rel = _rel(j.get("path")); name = str(j.get("name") or "").strip()
+    if not full.is_dir(): raise HTTPException(404)
+    if not NAME_RX.match(name) or name.startswith("."): raise HTTPException(400, "Недопустимое имя папки")
+    if (full / name).exists(): raise HTTPException(409, "Уже есть")
+    (full / name).mkdir()
+    admin_log(u["username"], _ip(req), "хранилище ПО: новая папка", f"{rel}/{name}".strip("/"))
+    return {"ok": True}
+
+@router.post("/admin/api/soft/rename")
+async def soft_rename(req: Request):
+    u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
+    full, rel = _rel(j.get("path")); name = str(j.get("name") or "").strip()
+    if not rel or not full.exists(): raise HTTPException(404)
+    if not NAME_RX.match(name) or name.startswith("."): raise HTTPException(400, "Недопустимое имя")
+    dst = full.parent / name
+    if dst.exists(): raise HTTPException(409, "Уже есть")
+    full.rename(dst)
+    admin_log(u["username"], _ip(req), "хранилище ПО: переименование", f"{rel} → {name}")
+    return {"ok": True}
+
+@router.post("/admin/api/soft/delete")
+async def soft_delete(req: Request):
+    u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
+    full, rel = _rel(j.get("path"))
+    if not rel or not full.exists(): raise HTTPException(404)
+    stepup(req, "хранилище ПО: удаление")
+    shutil.rmtree(full) if full.is_dir() else full.unlink()
+    admin_log(u["username"], _ip(req), "хранилище ПО: удаление", rel)
+    return {"ok": True}
+
+def _unzip(tid, zp, dest):
+    try:
+        with zipfile.ZipFile(zp) as z:
+            infos = z.infolist(); tot = sum(i.file_size for i in infos)
+            if tot > shutil.disk_usage(SOFT).free - (1 << 30): raise RuntimeError("не хватает места на сервере")
+            with _tl: TASKS[tid]["total"] = tot
+            done = 0; root = dest.resolve()
+            for i in infos:
+                name = i.filename.replace("\\", "/")
+                t = (dest / name).resolve()
+                try: t.relative_to(root)   # zip-slip
+                except ValueError: raise RuntimeError("в архиве путь за пределами папки: " + name[:100])
+                if name.endswith("/"): t.mkdir(parents=True, exist_ok=True); continue
+                t.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(i) as s, open(t, "wb") as o:
+                    while True:
+                        b = s.read(4 << 20)
+                        if not b: break
+                        o.write(b); done += len(b)
+                        with _tl: TASKS[tid]["done"] = done
+    except Exception as e:
+        with _tl: TASKS[tid]["err"] = str(e)[:300]
+    finally:
+        with _tl: TASKS[tid]["fin"] = time.time()
+
+@router.post("/admin/api/soft/unzip")
+async def soft_unzip(req: Request):
+    """Распаковать zip в папку с тем же именем рядом (фоном; ход — в списке папки, tasks)."""
+    u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
+    full, rel = _rel(j.get("path"))
+    if not full.is_file() or full.suffix.lower() != ".zip": raise HTTPException(400, "Это не zip")
+    if not zipfile.is_zipfile(full): raise HTTPException(400, "Файл не zip или повреждён")
+    dest = full.with_suffix("")
+    if dest.exists() and not dest.is_dir(): raise HTTPException(409, "Рядом есть файл с именем папки")
+    dest.mkdir(exist_ok=True)
+    tid = str(int(time.time() * 1000))
+    with _tl: TASKS[tid] = {"path": rel, "done": 0, "total": 0, "err": "", "fin": 0, "by": u["username"]}
+    threading.Thread(target=_unzip, args=(tid, full, dest), daemon=True).start()
+    admin_log(u["username"], _ip(req), "хранилище ПО: распаковка", rel)
+    return {"ok": True, "task": tid}
+
+# ---------------- агенты: доступ по заданию
+def _job_ok(jid, secret):
+    import hmac
+    with db() as c: j = c.execute("select status, secret from sw_jobs where id=?", (jid,)).fetchone()
+    if not j or j["status"] != "running" or not hmac.compare_digest(str(j["secret"]), secret): raise HTTPException(404)
+
+def soft_url(jid, secret):
+    return f"{API_URL}/api/rds/soft/{jid}/{secret}"
+
+@router.get("/api/rds/soft/{jid}/{secret}/{path:path}")
+def agent_soft(jid: int, secret: str, path: str, req: Request, ls: int = 0):
+    """Файл хранилища или (ls=1 / путь с «/» на конце) список папки рекурсивно: «размер<TAB>путь» по строке."""
+    _job_ok(jid, secret)
+    full, rel = _rel(path)
+    if ls or path.endswith("/") or full.is_dir():
+        if not full.is_dir(): raise HTTPException(404)
+        out = []
+        for r, ds, fs in os.walk(full):
+            ds[:] = sorted(d for d in ds if not d.startswith("."))
+            for f in sorted(fs):
+                if f.startswith("."): continue
+                p = Path(r) / f
+                try: out.append(f"{p.stat().st_size}\t{p.relative_to(full).as_posix()}")
+                except OSError: pass
+        return PlainTextResponse("\n".join(out) + "\n")
+    if not full.is_file(): raise HTTPException(404)
+    return FileResponse(full, filename=full.name, media_type="application/octet-stream")

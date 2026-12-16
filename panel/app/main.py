@@ -41,6 +41,7 @@ MODULES = [
     'software',       # программы: каталог и развёртывание на ПК
     'conn_log',       # журнал подключений и аудит
     'plugins',        # плагины-действия
+    'soft',           # хранилище ПО: файлы для заданий и админки
     'own_installer',  # личный установщик администратора
 ]
 _m = {n: importlib.import_module(f"rds.{n}") for n in MODULES}
