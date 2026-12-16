@@ -13,7 +13,7 @@ from fastapi import APIRouter
 from rds.config import ADMIN_HOST
 from rds.db import db
 from rds.util import body_json, now
-from rds.security import (_ip, admin_log, csrf, elev_ttl, fail_add, fail_clear, fail_count, is_admin_host, is_client_host,
+from rds.security import (ACCT_LIMIT, acct_fail_clear, acct_fail_count, _ip, admin_log, csrf, elev_ttl, fail_add, fail_clear, fail_count, is_admin_host, is_client_host,
                           make_cookie, resync_msg, sess_ttl, totp_verify)
 from rds.users import check_login, get_user
 from rds.invite import req_ip
@@ -30,6 +30,7 @@ async def portal_login(req: Request):
     ip = req_ip(req)
     if fail_count(ip) >= 8: raise HTTPException(429, "Слишком много попыток, подождите 15 минут")
     j = await body_json(req)
+    if acct_fail_count(j.get("user")) >= ACCT_LIMIT: raise HTTPException(429, "Слишком много неудачных попыток для этой учётной записи — подождите 15 минут")
     u = check_login(j.get("user"), j.get("password"))
     if u == "PENDING": raise HTTPException(403, "Пароль верный, но доступ ещё не одобрен администратором")
     if u is None:
@@ -42,7 +43,7 @@ async def portal_login(req: Request):
         if not st:
             fail_add(ip, j.get("user")); time.sleep(1); return JSONResponse({"detail": "Неверный код", "need_otp": True}, 401)
         with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
-    fail_clear(ip)
+    fail_clear(ip); acct_fail_clear(j.get("user"))
     tok = secrets.token_urlsafe(32)
     with db() as c:
         c.execute("delete from sso_handoff where exp < ?", (now(),))

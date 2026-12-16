@@ -8,7 +8,7 @@ from fastapi.responses import PlainTextResponse
 from fastapi.responses import Response
 from fastapi import APIRouter
 from rds.config import ADMIN_HOST, API_URL, CACHE, CLIENT_URL, D, DIST, RDS_HOST, TPL
-from rds.security import host, is_admin_host, is_client_host
+from rds.security import cf_ip, host, is_admin_host, is_client_host
 from rds.builder import OFFICIAL, STATE, config_string, current_version, render, server_key
 from rds.panel_auth import admin_page
 from rds.invite import GROUP_MARK, STATIC, group_b64, pub_target, remember_dl_group
@@ -98,7 +98,7 @@ def privacy(req: Request):
 @router.get("/whoami")
 def whoami(req: Request):
     client_only(req)
-    ip = req.headers.get("cf-connecting-ip") or req.client.host
+    ip = cf_ip(req) or req.client.host
     return PlainTextResponse(ip, headers={"Cache-Control": "no-store"})
 
 @router.get("/update.ps1")

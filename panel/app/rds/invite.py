@@ -10,7 +10,7 @@ from fastapi import APIRouter
 from rds.config import CLIENT_URL
 from rds.db import db
 from rds.util import now
-from rds.security import session_user, _ip, _rcall, admin_log, csrf, fail_add, fail_clear, fail_count, is_client_host
+from rds.security import cf_ip, session_user, _ip, _rcall, admin_log, csrf, fail_add, fail_clear, fail_count, is_client_host
 from rds.settings import setting
 from rds.panel_auth import admin_only, need_perm, perm_in_group, perms
 from rds.users import get_user
@@ -56,9 +56,11 @@ def pub_target(key, dev=None):
     key = str(key or "").strip()
     m = INV_KEY.match(key.lower())
     if m:
-        with db() as c: r = c.execute("select group_name, username, coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked "
-                                      "from invites where code=?", (m.group(1),)).fetchone()
+        with db() as c: r = c.execute("select group_name, username, coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked, "
+                                      "coalesce(exp,0) as exp, coalesce(max_uses,0) as max_uses, coalesce(uses,0) as uses from invites where code=?", (m.group(1),)).fetchone()
         if not r or r["revoked"] or (not r["multi"] and r["used_by"] and r["used_by"] != (dev or "")): return None
+        if r["exp"] and now() > r["exp"]: return None                                    # 1.0.18: срок вышел
+        if r["multi"] and r["max_uses"] and r["uses"] >= r["max_uses"] and not _was_invited(dev, m.group(1)): return None   # лимит установок
         if not inviter_ok(r["username"], r["group_name"]): return None
         g = pub_group(r["group_name"])
         return {"group": g, "by": r["username"], "key": "i-" + m.group(1), "code": m.group(1), "multi": bool(r["multi"])} if g else None
@@ -66,19 +68,28 @@ def pub_target(key, dev=None):
     g = pub_group(key)
     return {"group": g, "by": "", "key": g} if g else None
 
+def _was_invited(dev, code):
+    if not dev: return False
+    with db() as c: r = c.execute("select 1 from devices where id=? and invited_via=?", (dev, "i-" + code)).fetchone()
+    return bool(r)
+
 def consume_invite(c, t, dev, again=False):
     """ПК dev устанавливается по приглашению t (из pub_target). Одноразовое — занимается этим ПК (атомарно: из двух ПК
     одновременно пройдёт один). again — ПК уже был приглашён этим же кодом (переустановка): счётчик не растёт. False — не пускать."""
     code = t.get("code")
     if not code: return True                      # ссылка по имени группы
-    r = c.execute("select coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked from invites where code=?", (code,)).fetchone()
+    r = c.execute("select coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked, coalesce(exp,0) as exp, "
+                  "coalesce(max_uses,0) as max_uses from invites where code=?", (code,)).fetchone()
     if not r or r["revoked"]: return False
+    if r["exp"] and now() > r["exp"]: return False
     if not r["multi"]:
         if r["used_by"] == dev: return True
         if r["used_by"]: return False
         return c.execute("update invites set used_by=?, used_at=?, uses=1 where code=? and coalesce(used_by,'')='' and coalesce(revoked,0)=0",
                          (dev, now(), code)).rowcount > 0
     if not again:
+        if r["max_uses"] and c.execute("update invites set uses=coalesce(uses,0)+1 where code=? and coalesce(uses,0)<?", (code, r["max_uses"])).rowcount == 0: return False
+        if r["max_uses"]: c.execute("update invites set uses=coalesce(uses,0)-1 where code=?", (code,))   # счётчик ниже — общим запросом
         c.execute("update invites set uses=coalesce(uses,0)+1, used_by=case when coalesce(used_by,'')='' then ? else used_by end, "
                   "used_at=case when coalesce(used_at,0)=0 then ? else used_at end where code=?", (dev, now(), code))
     return True
@@ -90,18 +101,21 @@ def dead_invite_info(key):
     why = invite_dead(m.group(1))
     if not why: return None
     with db() as c: r = c.execute("select username, group_name from invites where code=?", (m.group(1),)).fetchone()
-    return (r["username"], r["group_name"], "использовано другим ПК" if why == "used" else "отозвано") if r else None
+    return (r["username"], r["group_name"], {"used": "использовано другим ПК", "expired": "срок вышел", "limit": "лимит установок исчерпан"}.get(why, "отозвано")) if r else None
 
 def invite_dead(code):
     """Почему код не действует: 'used' / 'revoked' / None (действует или такого нет)."""
-    with db() as c: r = c.execute("select coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked from invites where code=?", (code,)).fetchone()
+    with db() as c: r = c.execute("select coalesce(multi,1) as multi, coalesce(used_by,'') as used_by, coalesce(revoked,0) as revoked, coalesce(exp,0) as exp, "
+                                  "coalesce(max_uses,0) as max_uses, coalesce(uses,0) as uses from invites where code=?", (code,)).fetchone()
     if not r: return None
     if r["revoked"]: return "revoked"
     if not r["multi"] and r["used_by"]: return "used"
+    if r["exp"] and now() > r["exp"]: return "expired"
+    if r["multi"] and r["max_uses"] and r["uses"] >= r["max_uses"]: return "limit"
     return None
 
 def req_ip(req):
-    return ip_ok((req.headers.get("cf-connecting-ip") if is_client_host(req) else "") or req.client.host) or ""
+    return ip_ok((cf_ip(req) if is_client_host(req) else "") or req.client.host) or ""
 
 def remember_dl_group(req, g):
     """g — ключ ссылки (имя группы или i-<код>)."""
@@ -154,7 +168,8 @@ def invite_items(c, group, username=None):
     for r in c.execute(q + " order by coalesce(i.revoked,0), i.created_at desc limit 200", a):
         out.append({"code": r["code"], "link": code_link(r["code"]), "group": group, "username": r["username"], "user_name": r["uname"] or r["username"],
                     "note": r["note"] or "", "multi": bool(r["multi"]), "uses": int(r["uses"] or 0), "used_by": r["used_by"] or "",
-                    "used_host": r["used_host"], "used_at": int(r["used_at"] or 0), "revoked": bool(r["revoked"]), "created_at": int(r["created_at"] or 0)})
+                    "used_host": r["used_host"], "used_at": int(r["used_at"] or 0), "revoked": bool(r["revoked"]), "created_at": int(r["created_at"] or 0),
+                    "exp": int(r["exp"] or 0), "max_uses": int(r["max_uses"] or 0)})
     return out
 
 def group_invite(name, username=None):
@@ -165,22 +180,27 @@ def group_invite(name, username=None):
         shared = bool(c.execute("select 1 from groups where name=? and coalesce(invite,'')<>''", (name,)).fetchone())
     return {"group": name, "items": items, "shared_code": shared and group_links_on(), "group_links": group_links_on(), "group_link": invite_link(name)}
 
-def create_invite(name, username, multi, note):
+def create_invite(name, username, multi, note, days=0, max_uses=0):
     note = str(note or "").strip()[:INVITE_NOTE]
+    try: days, max_uses = max(0, min(int(days or 0), 3650)), max(0, min(int(max_uses or 0), 10000))
+    except (TypeError, ValueError): raise HTTPException(400, "Срок и лимит — целые числа")
+    exp = now() + days * 86400 if days else 0
+    if not multi: max_uses = 0
     with db() as c:
         if not c.execute("select 1 from groups where name=?", (name,)).fetchone(): raise HTTPException(404, "Группа не найдена")
         if not multi and c.execute("select count(*) from invites where group_name=? and username=? and coalesce(multi,1)=0 and coalesce(used_by,'')='' and coalesce(revoked,0)=0",
                                    (name, username)).fetchone()[0] >= INVITE_MAX_OPEN:
             raise HTTPException(400, f"Неиспользованных приглашений уже {INVITE_MAX_OPEN} — отзовите лишние")
         code = new_invite(c)
-        c.execute("insert into invites(code, group_name, username, created_at, multi, note) values(?,?,?,?,?,?)", (code, name, username, now(), 1 if multi else 0, note))
+        c.execute("insert into invites(code, group_name, username, created_at, multi, note, exp, max_uses) values(?,?,?,?,?,?,?,?)",
+                  (code, name, username, now(), 1 if multi else 0, note, exp, max_uses))
         return next(i for i in invite_items(c, name, username) if i["code"] == code)
 
 async def _inv_body(req):
     from rds.util import body_json
     try: j = await body_json(req)
     except Exception: j = {}
-    return bool(j.get("multi")), j.get("note")
+    return bool(j.get("multi")), j.get("note"), j.get("days"), j.get("max_uses")
 
 @router.get("/admin/api/groups/{name}/invite")
 def admin_group_invite(name: str, req: Request):
@@ -190,8 +210,8 @@ def admin_group_invite(name: str, req: Request):
 @router.post("/admin/api/groups/{name}/invite")
 async def admin_group_invite_new(name: str, req: Request):
     """Новое приглашение: {multi: false — одноразовое (по умолчанию) | true — можно делиться, note: для кого}."""
-    admin_only(req); csrf(req); u = session_user(req); multi, note = await _inv_body(req)
-    it = create_invite(name, u["username"], multi, note)
+    admin_only(req); csrf(req); u = session_user(req); multi, note, days, mx = await _inv_body(req)
+    it = create_invite(name, u["username"], multi, note, days, mx)
     admin_log(u["username"], _ip(req), "приглашение создано (" + ("многоразовое" if multi else "одноразовое") + ")", f"{name}: {it['note']}".rstrip(": "))
     return it
 
@@ -231,7 +251,7 @@ def invite_lookup(code: str, req: Request):
         if t:
             fail_clear(key); return {"group": t["group"], "key": t["key"], "link": code_link(code)}
         why = invite_dead(code)
-        if why: raise HTTPException(410, "Это приглашение уже использовано — попросите новое" if why == "used" else "Приглашение отозвано — попросите новое")
+        if why: raise HTTPException(410, {"used": "Это приглашение уже использовано — попросите новое", "expired": "Срок приглашения вышел — попросите новое", "limit": "По этому приглашению уже установлено максимальное число ПК — попросите новое"}.get(why, "Приглашение отозвано — попросите новое"))
         if group_links_on():
             with db() as c: r = c.execute("select name from groups where invite=?", (code,)).fetchone()   # общий код группы (до 1.0.13)
     if not r:
@@ -264,8 +284,8 @@ async def my_invite_new(name: str, req: Request):
     if not u["is_admin"]:
         with db() as c:
             if name not in user_groups(c, u["username"]) or not perm_in_group(u, "invite", name): raise HTTPException(403, "Это не ваша группа")
-    multi, note = await _inv_body(req)
-    it = create_invite(name, u["username"], multi, note)
+    multi, note, days, mx = await _inv_body(req)
+    it = create_invite(name, u["username"], multi, note, days, mx)
     admin_log(u["username"], _ip(req), "приглашение создано (" + ("многоразовое" if multi else "одноразовое") + ")", f"{name}: {it['note']}".rstrip(": "))
     return it
 

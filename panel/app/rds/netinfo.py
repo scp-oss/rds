@@ -9,7 +9,7 @@ import threading
 import time
 from array import array
 from rds.config import D, E, RDS_HOST
-from rds.security import is_client_host
+from rds.security import cf_ip, is_client_host
 from rds.builder import fetch
 from rds.settings import setting
 
@@ -132,7 +132,7 @@ def home_ip():
 
 def ip_fields(req):
     """Поля IP для upsert по адресу запроса (heartbeat/sysinfo/register)."""
-    ip = ip_ok((req.headers.get("cf-connecting-ip") if is_client_host(req) else "") or req.client.host)
+    ip = ip_ok((cf_ip(req) if is_client_host(req) else "") or req.client.host)
     f = {"last_ip": ip}
     if not ip: return f
     if not is_private(ip): f["ext_ip"] = ip

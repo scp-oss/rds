@@ -4,7 +4,8 @@ import shutil
 import time
 from fastapi import Request
 from fastapi import APIRouter
-from rds.config import D
+from urllib.parse import urlparse
+from rds.config import API_URL, D
 from rds.db import db
 from rds.util import now
 from rds.security import csrf
@@ -21,6 +22,8 @@ def _disk_free(path):
     try: st = shutil.disk_usage(path); return st.free, st.total
     except OSError: return None, None
 
+API_HOST = urlparse(API_URL).netloc.lower()
+
 def notices_for(u):
     adm = bool(u["is_admin"]); out = []; t = now(); since = t - NOTICE_DAYS * 86400
     seen = int(setting("notice_seen_" + u["username"], "0") or 0)
@@ -30,9 +33,22 @@ def notices_for(u):
             for r in c.execute("select id, hostname, os, installed_at from devices where coalesce(source,'')<>'hbbs' and coalesce(installed_at,0)>? order by installed_at desc limit 30", (since,)):
                 out.append({"kind": "dev", "level": "info", "ts": int(r["installed_at"] or 0), "title": "Новый компьютер: " + (r["hostname"] or r["id"]),
                             "text": f'ID {r["id"]}' + (" · " + r["os"].split(" / ")[0] if r["os"] else ""), "go": "dev", "ref": r["id"]})
+            for r in c.execute("select id, hostname, pending_at from devices where coalesce(pending,0)=1 order by pending_at desc limit 30"):
+                out.append({"kind": "pend", "level": "warn", "ts": int(r["pending_at"] or t), "title": "ПК ждёт принятия: " + (r["hostname"] or r["id"]),
+                            "text": f'ID {r["id"]} — карантин: примите или отклоните в «Устройствах»', "go": "dev", "ref": r["id"]})
+            old = c.execute("select count(*) from devices where coalesce(removed_at,0)=0 and ((coalesce(agent_host,'')<>'' and agent_host<>?) or (coalesce(rd_host,'')<>'' and rd_host<>?))",
+                            (API_HOST, API_HOST)).fetchone()[0]
+            if old:
+                out.append({"kind": "oldaddr", "level": "info", "ts": t, "title": f"ПК на старом адресе панели: {old}",
+                            "text": f"Агент или RustDesk ещё ходят не на {API_HOST}; агенты перейдут сами (до суток). Список — фильтр «Агент: старый адрес»", "go": "dev"})
             for r in c.execute("select username, display_name, ts from ad_pending order by ts desc limit 30"):
                 out.append({"kind": "aduser", "level": "warn", "ts": int(r["ts"] or 0), "title": "Пользователь AD ждёт допуска: " + (r["display_name"] or r["username"]),
                             "text": r["username"], "go": "ad", "ref": r["username"]})
+        # 1.0.18: «по вашему приглашению установлен ПК» — автору приглашения
+        for r in c.execute("select id, hostname, invited_via, invited_at, coalesce(pending,0) as p from devices where invited_by=? and coalesce(invited_at,0)>? order by invited_at desc limit 30",
+                           (u["username"], since)):
+            out.append({"kind": "invused", "level": "info", "ts": int(r["invited_at"] or 0), "title": "По вашему приглашению установлен ПК: " + (r["hostname"] or r["id"]),
+                        "text": f'ID {r["id"]} · {r["invited_via"]}' + (" · ждёт принятия администратором" if r["p"] else ""), "go": "dev", "ref": r["id"]})
         q = ("select j.id, j.pkg_name, j.msg, j.finished_at, j.created_by, d.hostname, j.device_id from sw_jobs j left join devices d on d.id=j.device_id "
              "where j.status='error' and coalesce(j.finished_at,0)>?" + ("" if adm else " and j.created_by=?") + " order by j.finished_at desc limit 30")
         for r in c.execute(q, (since,) if adm else (since, u["username"])):

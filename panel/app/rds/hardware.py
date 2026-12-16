@@ -1,10 +1,11 @@
 """RDS-панель: сведения о железе и ПО: разбор отчёта агента, карточка «Железо»."""
+from urllib.parse import urlparse
 import json
 import re
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import APIRouter
-from rds.config import CLIENT_URL
+from rds.config import API_URL, CLIENT_URL
 from rds.db import db
 from rds.util import clip, now
 from rds.panel_auth import need_perm, perm_devices, perms
@@ -370,7 +371,8 @@ def device_hw(i: str, req: Request):
             "from_rustdesk": not d.get("hw_cpu"),
             "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(), "agent_revoked": bool(r["agent_revoked"]),
             "invited_by": r["invited_by"] or "", "invited_via": r["invited_via"] or "", "invited_at": int(r["invited_at"] or 0),
-            "cmd": r["cmd"] or "", "removed_at": int(r["removed_at"] or 0),
+            "cmd": r["cmd"] or "", "removed_at": int(r["removed_at"] or 0), "pending": int(r["pending"] or 0),
+            "agent_host": r["agent_host"] or "", "rd_host": r["rd_host"] or "", "api_host": urlparse(API_URL).netloc.lower(),
             **added_info(r),
             "cmd_win": f"iex ((New-Object Net.WebClient).DownloadString('{CLIENT_URL}/hw.ps1'))",
             "cmd_unix": f"curl -fsSL {CLIENT_URL}/hw.sh | sudo sh"}

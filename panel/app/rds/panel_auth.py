@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from rds.config import TPL
 from rds.db import db
 from rds.util import _jl, body_json, now
-from rds.security import admin_log, authed, elev_ttl, fail_add, fail_clear, fail_count, is_admin_host, make_cookie, resync_msg, sess_ttl, session_user, totp_verify
+from rds.security import ACCT_LIMIT, acct_fail_clear, acct_fail_count, admin_log, authed, elev_ttl, fail_add, fail_clear, fail_count, is_admin_host, make_cookie, resync_msg, sess_ttl, session_user, totp_verify
 from rds.users import check_login
 from rds.settings import setting
 
@@ -250,6 +250,7 @@ async def login(req: Request):
     ip = req.client.host
     if fail_count(ip) >= 8: raise HTTPException(429, "Слишком много попыток, подождите 15 минут")
     j = await body_json(req)
+    if acct_fail_count(j.get("user")) >= ACCT_LIMIT: raise HTTPException(429, "Слишком много неудачных попыток для этой учётной записи — подождите 15 минут")
     u = check_login(j.get("user"), j.get("password"))
     if u == "PENDING": raise HTTPException(403, "Пароль верный, но доступ ещё не одобрен администратором панели")
     ok = u is not None
@@ -263,7 +264,7 @@ async def login(req: Request):
         if not st:
             fail_add(ip, j.get("user")); time.sleep(1); return JSONResponse({"detail": "Неверный код", "need_otp": True}, 401)
         with db() as c: c.execute("update users set elev_until=? where username=?", (now() + elev_ttl(), u["username"]))
-    fail_clear(ip)
+    fail_clear(ip); acct_fail_clear(j.get("user"))
     admin_log(u["username"], ip, "вход в панель" + (" (2FA)" if u["totp_on"] else ""))
     r = JSONResponse({"ok": True})
     with db() as c: c.execute("update users set last_login=? where username=?", (now(), u["username"]))

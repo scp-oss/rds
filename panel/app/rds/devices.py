@@ -6,6 +6,7 @@ import threading
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import APIRouter
+from urllib.parse import urlparse
 from rds.config import API_URL, CLIENT_URL, D, DIST, HBBS_DB, ONLINE_SEC, RDS_HOST
 from rds.db import db
 from rds.util import ID_RX, body_json, clip, now
@@ -29,6 +30,8 @@ def hbbs_peers():
         c.close(); return out
     except sqlite3.Error:
         return {}
+
+API_HOST = urlparse(API_URL).netloc.lower()
 
 @router.get("/admin/api/devices")
 def devices(req: Request):
@@ -55,6 +58,8 @@ def devices(req: Request):
         r["invited_name"] = unames.get(r.get("invited_by") or "", "")
         r["inst_user"] = r.get("inst_user") or r.get("username") or ""
         r["groups"] = dg.get(r["id"], [])
+        ah, rh = (r.get("agent_host") or "").lower(), (r.get("rd_host") or "").lower()   # 1.0.18: ходит ли ПК на старый адрес панели
+        r["old_addr"] = bool((ah and ah != API_HOST) or (rh and rh != API_HOST))
         lu = str(r.get("logged_user") or ""); dom = lu.split("\\")[0] if "\\" in lu else ""
         r["domain"] = dom if dom and dom.lower() != str(r.get("hostname") or "").lower() else ""
         if isp:
@@ -225,6 +230,29 @@ async def device_power(i: str, req: Request):
     agent = int(r["agent_at"] or 0)
     return {"ok": True, "agent_ok": now() - agent < 300,
             "note": "" if now() - agent < 300 else "агент на этом ПК давно не отвечал — команда выполнится, когда он появится"}
+
+@router.post("/admin/api/devices/{i}/accept")
+def device_accept(i: str, req: Request):
+    """1.0.18: принять ПК из карантина — он появится у пользователей своих групп."""
+    admin_only(req); csrf(req); u = session_user(req)
+    with db() as c:
+        r = c.execute("select hostname, coalesce(pending,0) as p from devices where id=?", (i,)).fetchone()
+        if not r: raise HTTPException(404)
+        if not r["p"]: return {"ok": True}
+        c.execute("update devices set pending=0 where id=?", (i,))
+    admin_log(u["username"], _ip(req), "ПК принят (карантин)", f"{i} {r['hostname'] or ''}".strip()); return {"ok": True}
+
+@router.post("/admin/api/devices/{i}/reject")
+def device_reject(i: str, req: Request):
+    """1.0.18: отклонить ПК из карантина — убрать из групп и удалить с него клиент (как «Удалить клиент»)."""
+    admin_only(req); csrf(req); stepup(req, "отклонение ПК из карантина"); u = session_user(req)
+    with db() as c:
+        r = c.execute("select hostname, coalesce(pending,0) as p from devices where id=?", (i,)).fetchone()
+        if not r: raise HTTPException(404)
+        if not r["p"]: raise HTTPException(400, "ПК не в карантине")
+        c.execute("delete from device_groups where id=?", (i,))
+        c.execute("update devices set group_name='', cmd='remove', cmd_at=?, cmd_result='' where id=?", (str(now()), i))
+    admin_log(u["username"], _ip(req), "ПК отклонён (карантин): клиент будет удалён", f"{i} {r['hostname'] or ''}".strip()); return {"ok": True}
 
 @router.post("/admin/api/devices/{i}/remove-client")
 def device_remove_client(i: str, req: Request):

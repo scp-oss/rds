@@ -138,6 +138,10 @@ with db() as c:
     for col in ("invited_by", "invited_via"): c.execute(f"alter table devices add column if not exists {col} text default ''")
     c.execute("alter table devices add column if not exists invited_at bigint default 0")
     c.execute("alter table devices add column if not exists removed_at bigint default 0")
+    c.execute("alter table devices add column if not exists pending int default 0")       # 1.0.18: карантин — новый ПК ждёт принятия администратором
+    c.execute("alter table devices add column if not exists pending_at bigint default 0")
+    c.execute("alter table invites add column if not exists exp bigint default 0")         # 1.0.18: срок действия расшаренного приглашения (0 — бессрочно)
+    c.execute("alter table invites add column if not exists max_uses int default 0")      # … и лимит установок (0 — без лимита)
     c.execute("alter table devices add column if not exists rd_host text default ''")      # 1.0.17: на какой адрес (с портом) ходит клиент RustDesk
     c.execute("alter table devices add column if not exists agent_host text default ''")   # … и агент — видно, кто ещё на старом адресе   # 1.0.17: клиент удалён с ПК командой из панели
     # 1.0.13: «Отозвать привязку» — агент ПК отклоняется (и своим старым ключом, и общим токеном), пока администратор не разрешит привязку

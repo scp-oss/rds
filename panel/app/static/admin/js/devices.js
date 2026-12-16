@@ -82,7 +82,7 @@ function fltMatch(x){const t=now||Date.now()/1000,ls=+x.last_seen||0;
  if(FLT.st=='on'&&!x.online)return false;if(FLT.st=='off'&&x.online)return false;if(FLT.st=='old'&&(x.online||ls>t-(+FLT.days||30)*86400))return false;
  if(FLT.grp=='-'&&(x.groups||[]).length)return false;if(FLT.grp&&FLT.grp!='-'&&!(x.groups||[]).includes(FLT.grp))return false;
  if(FLT.loc=='-'&&x.location)return false;if(FLT.loc&&FLT.loc!='-'&&(x.location||'')!=FLT.loc)return false;
- if(FLT.ag=='unbound'&&(x.agent_bound||x.source=='hbbs'))return false;if(FLT.ag=='old'&&(x.agent_ok||x.source=='hbbs'))return false;if(FLT.ag=='nohw'&&x.has_hw)return false;
+ if(FLT.ag=='unbound'&&(x.agent_bound||x.source=='hbbs'))return false;if(FLT.ag=='old'&&(x.agent_ok||x.source=='hbbs'))return false;if(FLT.ag=='nohw'&&x.has_hw)return false;if(FLT.ag=='addr'&&!x.old_addr)return false;if(FLT.st=='pend'&&!x.pending)return false;
  const a=String(x.activation||''),o=String(x.office||''),od=String(x.office_detail||'');
  if(FLT.act=='winno'&&!(a&&!/^Активирована/.test(a)))return false;if(FLT.act=='offno'&&!(o&&!/· Активирован/.test(o)))return false;if(FLT.act=='kms'&&!/KMS/.test(a+' '+o+' '+od))return false;
  if(FLT.sw.length>=2&&SWIDS&&!SWIDS.has(x.id))return false;return true}

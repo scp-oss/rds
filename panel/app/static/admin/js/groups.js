@@ -6,20 +6,21 @@ $('#gb').addEventListener('change',async e=>{const t=e.target;if(!t.classList.co
 $('#gb').addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.classList.contains('gnote'))e.target.blur()});
 // 1.0.17: приглашения — список под группой (и в «Моих приглашениях»). Тумблер «Расшаренное приглашение»:
 // выключен — ссылка одноразовая (сгорает на первом установленном ПК), включён — ею можно делиться, пока не отозвана
-function invItem(v,author){const live=!v.revoked&&(v.multi||!v.used_by),when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'';
- const st=v.revoked?'отозвано':v.multi?'установок: '+v.uses:v.used_by?'использовано: '+esc(v.used_host||v.used_by)+' <span class="mut">'+esc(v.used_by)+', '+esc(when(v.used_at))+'</span>':'<b>ждёт установки</b>';
+function invItem(v,author){const nw=Date.now()/1000,exp=v.exp&&nw>v.exp,full=v.multi&&v.max_uses&&v.uses>=v.max_uses,live=!v.revoked&&!exp&&!full&&(v.multi||!v.used_by),when=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'';
+ const lim=(v.exp?' <span class="mut">до '+esc(new Date(v.exp*1000).toLocaleDateString('ru-RU'))+'</span>':'');
+ const st=(v.revoked?'отозвано':exp?'срок вышел':full?'лимит исчерпан: '+v.uses+' из '+v.max_uses:v.multi?'установок: '+v.uses+(v.max_uses?' из '+v.max_uses:''):v.used_by?'использовано: '+esc(v.used_host||v.used_by)+' <span class="mut">'+esc(v.used_by)+', '+esc(when(v.used_at))+'</span>':'<b>ждёт установки</b>')+lim;
  return `<tr class="${live?'':'invdead'}"><td><code class="invc">${esc(v.code)}</code></td><td>${esc(v.note)||'<span class="mut">—</span>'}</td><td>${v.multi?'расшаренное':'одноразовое'}</td><td>${st}</td>${author?`<td>${esc(v.user_name)}</td>`:''}<td class="mut">${esc(when(v.created_at))}</td>
  <td class="invb">${live?`<button data-iv="cp" data-v="${esc(v.link)}">Ссылка</button><button data-iv="cp" data-v="${esc(v.code)}">Код</button><button data-iv="rv" data-c="${esc(v.code)}">Отозвать</button>`:''}</td></tr>`}
 function invBlock(g,items,author,gl,url){return `<div class="inv"><input class="invnote" maxlength="80" placeholder="Для кого (необязательно)">
- <label class="ck" title="Выключено — одноразовая ссылка"><input type="checkbox" class="invmulti"> Расшаренное приглашение</label><button class="p" data-iv="mk" data-u="${esc(url)}">Создать приглашение</button>
+ <label class="ck" title="Выключено — одноразовая ссылка"><input type="checkbox" class="invmulti"> Расшаренное приглашение</label><span class="invlim"><label title="0 — бессрочно">срок, дней <input type="number" class="invdays" min="0" max="3650" value="0" style="width:70px"></label> <label title="0 — без лимита" hidden>не больше ПК <input type="number" class="invmax" min="0" max="10000" value="0" style="width:70px"></label></span><button class="p" data-iv="mk" data-u="${esc(url)}">Создать приглашение</button>
  <div class="mut invh">Тумблер выключен — приглашение одноразовое: сгорает, как только по нему установится первый компьютер (переустановка на нём же работает), второй ПК в группу не попадёт. Включён — ссылкой можно делиться: установится кто угодно, пока приглашение не отозвано. Отзыв не убирает из группы уже установленные ПК.${gl?' <b>Сейчас ещё включены ссылки по названию группы (Настройки → Установщики) — по ним в группу может попасть любой.</b>':''}</div></div>
  ${items.length?`<div class="tw"><table class="invT"><thead><tr><th>Код</th><th>Для кого</th><th>Тип</th><th>Состояние</th>${author?'<th>Создал</th>':''}<th>Создано</th><th></th></tr></thead><tbody>${items.map(v=>invItem(v,author)).join('')}</tbody></table></div>`:'<p class="mut" style="margin:6px 0 0">Приглашений ещё нет</p>'}`}
 async function invClick(e,after){const b=e.target.closest('button[data-iv]');if(!b)return false;
  if(b.dataset.iv=='cp'){try{await navigator.clipboard.writeText(b.dataset.v);toast('Скопировано')}catch(_){toast('Не удалось скопировать — выделите вручную')}return true}
  if(b.dataset.iv=='rv'){if(!confirm('Отозвать приглашение '+b.dataset.c+'? По нему больше никто не установится; уже установленные ПК останутся в группе.'))return true;
   const r=await fetch('/admin/api/invites/'+encodeURIComponent(b.dataset.c)+'/revoke',{method:'POST',headers:H});toast(r.ok?'Приглашение отозвано':'Ошибка '+r.status);await after();return true}
- if(b.dataset.iv=='mk'){const box=b.closest('.inv'),multi=box.querySelector('.invmulti').checked,note=box.querySelector('.invnote').value.trim();
-  const r=await fetch(b.dataset.u,{method:'POST',headers:H,body:JSON.stringify({multi,note})});const d=await r.json().catch(()=>({}));
+ if(b.dataset.iv=='mk'){const box=b.closest('.inv'),multi=box.querySelector('.invmulti').checked,note=box.querySelector('.invnote').value.trim(),days=+box.querySelector('.invdays').value||0,max_uses=multi?(+box.querySelector('.invmax').value||0):0;
+  const r=await fetch(b.dataset.u,{method:'POST',headers:H,body:JSON.stringify({multi,note,days,max_uses})});const d=await r.json().catch(()=>({}));
   if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return true}
   let cp=false;try{await navigator.clipboard.writeText(d.link);cp=true}catch(_){}
   toast((multi?'Расшаренное':'Одноразовое')+' приглашение '+d.code+' создано'+(cp?', ссылка скопирована':''));await after();return true}
@@ -81,3 +82,6 @@ $('#umSave').onclick=async()=>{const ids=[...UMSEL].filter(([k,v])=>v).map(([k])
 const MQ=matchMedia('(max-width:760px)');
 
 
+
+// 1.0.18: срок и лимит — поля появляются при «Расшаренное приглашение»; срок есть и у одноразовых
+$('#gb').addEventListener('change',e=>{if(!e.target.classList.contains('invmulti'))return;const box=e.target.closest('.inv'),l=box.querySelector('.invlim');l.hidden=false;box.querySelector('.invmax').closest('label').hidden=!e.target.checked});

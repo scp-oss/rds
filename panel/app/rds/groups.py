@@ -32,8 +32,9 @@ def clean_groups(v):
 def visible_devices(u):
     with db() as c:
         if u["is_admin"]: return c.execute("select * from devices").fetchall()
-        return c.execute("select * from devices where owner=? or id in (select id from device_groups where group_name in "
-                         "(select group_name from user_groups where username=?))", (u["username"], u["username"])).fetchall()
+        # 1.0.18: ПК в карантине (ждёт принятия) видят только администраторы
+        return c.execute("select * from devices where coalesce(pending,0)=0 and (owner=? or id in (select id from device_groups where group_name in "
+                         "(select group_name from user_groups where username=?)))", (u["username"], u["username"])).fetchall()
 
 def dev_groups():
     """{ID: [группы]} — все группы компьютеров."""

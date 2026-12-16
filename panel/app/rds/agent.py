@@ -57,6 +57,8 @@ async def register(req: Request):
     if "want_master" in j: f["want_master"] = 1 if j.get("want_master") in (True, 1, "1", "true") else 0   # какой вариант скачали
     if not row or " / " not in (row["os"] or ""): f["os"] = clip(j.get("os"), 20)
     if not known or fresh: f["agent_bind_until"] = str(now() + 3600)
+    if (not known or fresh or gone) and setting("quarantine", "0") == "1":   # 1.0.18: карантин — новый ПК ждёт принятия
+        f["pending"], f["pending_at"] = 1, now()
     upsert(i, **f); apply_hw(i, hw)
     # установка по ссылке rd01/#группа: метка из установщика, иначе — по IP, с которого скачали пакет
     gb = re.sub(r"[^A-Za-z0-9_-]", "", str(j.get("group_b64") or ""))[:200]; grp = None

@@ -45,6 +45,30 @@ def fail_add(ip, user=""):
         FAILS[ip] = [t for t in FAILS.get(ip, []) if t > now() - 900] + [now()]
     if user:
         if _rcall(lambda r: r.setex("rds:failu:" + ip, 900, user), False) is False: FAIL_USERS[ip] = user
+        acct_fail_add(user)
+
+# 1.0.18: перебор пароля одной учётки с разных адресов — отдельный счётчик по логину (порог выше, чтобы чужие
+# попытки не так легко блокировали настоящего владельца)
+ACCT_LIMIT = 20
+def _acct(user): return "rds:failacct:" + str(user or "").strip().lower()[:64]
+def acct_fail_count(user):
+    if not str(user or "").strip(): return 0
+    v = _rcall(lambda r: r.get(_acct(user)))
+    if v is not None or rds(): return int(v or 0)
+    return len([t for t in FAILS.get(_acct(user), []) if t > now() - 900])
+def acct_fail_add(user):
+    if not str(user or "").strip(): return
+    k = _acct(user)
+    if _rcall(lambda r: r.pipeline().incr(k).expire(k, 900).execute(), False) is False:
+        FAILS[k] = [t for t in FAILS.get(k, []) if t > now() - 900] + [now()]
+def acct_fail_clear(user):
+    k = _acct(user); _rcall(lambda r: r.delete(k)); FAILS.pop(k, None)
+
+# 1.0.18: заголовок CF-Connecting-IP подделывается, если до панели можно дойти мимо Cloudflare. Ему верим только при TRUST_CF_IP=1
+# (страница клиентов за Cloudflare и прямой доступ к origin закрыт); иначе адрес — от своего прокси (X-Forwarded-For → req.client.host).
+def cf_ip(req):
+    import os
+    return req.headers.get("cf-connecting-ip") or "" if os.environ.get("TRUST_CF_IP", "0") == "1" else ""
 
 def fail_clear(ip):
     _rcall(lambda r: r.delete("rds:fail:" + ip, "rds:failu:" + ip)); FAILS.pop(ip, None); FAIL_USERS.pop(ip, None)

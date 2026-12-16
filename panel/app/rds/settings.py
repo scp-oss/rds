@@ -44,6 +44,7 @@ def _settings_out():
             "pwr_reboot_delay": pc["reboot_delay"], "pwr_message": pc["message"], "pwr_default_message": PWR_DEF_MSG,
             "agent_key_strict": agent_strict(), "agents_unbound": _agents_unbound(),
             "admin_2fa_required": setting("admin_2fa_required", "0") == "1", "ad_approval": setting("ad_approval", "0") == "1",
+            "quarantine": setting("quarantine", "0") == "1",
             "job_timeout_min": job_tmo(), **{k: time_cfg(k) for k in TIME_KEYS}, "invite_len": invite_len(), "group_links": setting("group_links", "0") == "1", "isp_lookup": isp_on(), "isp_db": ISP["file"], "isp_err": ISP["err"], "isp_busy": ISP["busy"], **backup_cfg()}
 
 def _agents_unbound():
@@ -69,6 +70,9 @@ async def admin_settings_set(req: Request):
         with db() as c: c.execute("insert into settings(k, v) values('isp_lookup', ?) on conflict(k) do update set v=excluded.v",
                                   ("1" if j.get("isp_lookup") else "0",))
         if j.get("isp_lookup"): threading.Thread(target=isp_refresh, daemon=True).start()
+    if "quarantine" in j:   # 1.0.18: новые ПК ждут принятия администратором
+        with db() as c: c.execute("insert into settings(k, v) values('quarantine', ?) on conflict(k) do update set v=excluded.v",
+                                  ("1" if j.get("quarantine") else "0",))
     if "agent_key_strict" in j:
         with db() as c: c.execute("insert into settings(k, v) values('agent_key_strict', ?) on conflict(k) do update set v=excluded.v",
                                   ("1" if j.get("agent_key_strict") else "0",))
