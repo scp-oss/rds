@@ -1,6 +1,8 @@
 // RDS-панель, админка: «Хранилище ПО» — папки и файлы на сервере (дистрибутивы для заданий).
 // Обычный скрипт (общая область видимости с остальными частями); порядок подключения — в templates/admin.html.
 let SF={path:'',items:[],can_up:false,tasks:[]},SFSEL='',SFT=null,SFUP=[];
+// расширения от плагинов интерфейса (например, «Просмотр хранилища»): SFX — пункты меню ПКМ (x,путь)→[[подпись,функция],…], SFOPEN — двойной щелчок по файлу (x,путь)→true, если обработал
+const SFX=[];let SFOPEN=null;
 const sfSize=n=>n==null?'':n<1024?n+' Б':n<1048576?(n/1024).toFixed(1)+' КБ':n<1073741824?(n/1048576).toFixed(1)+' МБ':(n/1073741824).toFixed(2)+' ГБ';
 const sfJoin=(a,b)=>a?a+'/'+b:b;
 const sfIco=x=>x.dir?'📁':/\.zip$/i.test(x.name)?'🗜':/\.(exe|msi)$/i.test(x.name)?'⚙':/\.(iso|img)$/i.test(x.name)?'💿':'📄';
@@ -21,7 +23,7 @@ function sfItem(tr){return tr&&tr.dataset.n!=null?SF.items.find(x=>x.name==tr.da
 $('#sfCrumb').addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;e.preventDefault();sfLoad(a.dataset.p)});
 $('#sfBody').addEventListener('click',e=>{const tr=e.target.closest('tr');if(!tr)return;if(tr.dataset.up){sfLoad(SF.path.split('/').slice(0,-1).join('/'));return}
  SFSEL=tr.dataset.n;document.querySelectorAll('#sfBody tr').forEach(r=>r.classList.toggle('sel',r==tr));$('#sfDl').disabled=tr.dataset.d=='1'});
-$('#sfBody').addEventListener('dblclick',e=>{const x=sfItem(e.target.closest('tr'));if(!x)return;if(x.dir)sfLoad(sfJoin(SF.path,x.name));else sfDownload(x)});
+$('#sfBody').addEventListener('dblclick',e=>{const x=sfItem(e.target.closest('tr'));if(!x)return;if(x.dir)sfLoad(sfJoin(SF.path,x.name));else if(!(SFOPEN&&SFOPEN(x,sfJoin(SF.path,x.name))))sfDownload(x)});
 function sfDownload(x){const a=document.createElement('a');a.href='/admin/api/soft/dl?path='+encodeURIComponent(sfJoin(SF.path,x.name));a.download=x.name;document.body.appendChild(a);a.click();a.remove()}
 $('#sfDl').onclick=()=>{const x=SF.items.find(y=>y.name==SFSEL);if(x&&!x.dir)sfDownload(x)};
 async function sfPost(u,b){const r=await fetch(u,{method:'POST',headers:H,body:JSON.stringify(b)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof d.detail=='string'?d.detail:'ошибка '+r.status);return d}
@@ -29,6 +31,7 @@ $('#sfMk').onclick=async()=>{const n=(prompt('Имя новой папки:')||'
 // ---- контекстное меню (ПКМ)
 function sfMenu(e,x){e.preventDefault();SFSEL=x.name;sfDraw();const m=$('#sfMenu'),p=sfJoin(SF.path,x.name),A=[];
  if(x.dir)A.push(['📂 Открыть',()=>sfLoad(p)]);else A.push(['⬇ Скачать',()=>sfDownload(x)]);
+ SFX.forEach(f=>{try{(f(x,p)||[]).forEach(a=>A.push(a))}catch(er){console.error(er)}});
  if(SF.can_up&&/\.zip$/i.test(x.name))A.push(['🗜 Распаковать',async()=>{if(!confirm('Распаковать «'+x.name+'» в папку «'+x.name.replace(/\.zip$/i,'')+'» рядом?'))return;try{await sfPost('/admin/api/soft/unzip',{path:p});toast('Распаковка началась');sfLoad(SF.path)}catch(er){alert(er.message)}}]);
  if(x.dir)A.push(['Σ Размер папки',async()=>{try{const d=await api('/admin/api/soft/size?path='+encodeURIComponent(p));alert(x.name+': '+sfSize(d.size))}catch(_){}}]);
  if(SF.can_up){A.push(['✏ Переименовать',async()=>{const n=(prompt('Новое имя:',x.name)||'').trim();if(!n||n==x.name)return;try{await sfPost('/admin/api/soft/rename',{path:p,name:n});sfLoad(SF.path)}catch(er){alert(er.message)}}]);

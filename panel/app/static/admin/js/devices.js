@@ -169,7 +169,7 @@ $('#tb').addEventListener('change',async e=>{
  await api('/admin/api/devices/'+encodeURIComponent(e.target.dataset.id)+'/note',{method:'POST',headers:H,body:JSON.stringify({note:e.target.value})});toast('Сохранено')});
 $('#q').oninput=draw;
 function bulkUi(){[...SEL].forEach(i=>{if(!all.some(x=>x.id==i))SEL.delete(i)});const n=SEL.size;$('#bulk').classList.toggle('on',n>0);
- $('#bulkN').textContent='Выбрано: '+n;$('#bulkLoc').hidden=$('#bulkPh').hidden=!CAN('edit');const vis=SHOWN.filter(i=>SEL.has(i)).length,sa=$('#selAll');if(sa){sa.checked=SHOWN.length>0&&vis==SHOWN.length;sa.indeterminate=vis>0&&vis<SHOWN.length}}
+ $('#bulkN').textContent='Выбрано: '+n;$('#bulkLoc').hidden=$('#bulkPh').hidden=!CAN('edit');$('#bulkUpd').hidden=!CAN('update');const vis=SHOWN.filter(i=>SEL.has(i)).length,sa=$('#selAll');if(sa){sa.checked=SHOWN.length>0&&vis==SHOWN.length;sa.indeterminate=vis>0&&vis<SHOWN.length}}
 $('#tb').addEventListener('change',e=>{if(e.target.classList.contains('sel')){e.target.checked?SEL.add(e.target.value):SEL.delete(e.target.value);e.target.closest('tr').classList.toggle('selr',e.target.checked);bulkUi()}});
 $('#bulkClr').onclick=()=>{SEL.clear();draw()};
 $('#bulkDel').onclick=async()=>{const ids=[...SEL];if(!ids.length)return;const names=ids.map(i=>{const x=all.find(y=>y.id==i)||{};return '• '+(x.hostname||'—')+' ('+i+')'}).slice(0,15).join('\n')+(ids.length>15?'\n… и ещё '+(ids.length-15):'');

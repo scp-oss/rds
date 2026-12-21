@@ -35,8 +35,10 @@ def plugin_check(p):
     if not isinstance(p, dict): return "ожидается объект JSON"
     if not re.fullmatch(r"[a-z0-9_-]{2,30}", str(p.get("id", ""))): return "id: 2–30 символов a-z, 0-9, _ и -"
     if not str(p.get("title", "")).strip(): return "нет title"
-    acts = p.get("actions")
-    if not isinstance(acts, list) or not acts or len(acts) > 20: return "actions: от 1 до 20 действий"
+    ui = p.get("ui")
+    if ui is not None and (not isinstance(ui, str) or not ui.strip() or len(ui) > 200000): return "ui: код интерфейса — строка до 200 КБ"
+    acts = p.get("actions", [] if ui else None)
+    if not isinstance(acts, list) or (not acts and not ui) or len(acts) > 20: return "actions: от 1 до 20 действий (или ui — плагин интерфейса)"
     for a in acts:
         if not isinstance(a, dict) or not re.fullmatch(r"[a-z0-9_-]{1,30}", str(a.get("id", ""))): return "у действия нет корректного id"
         if not str(a.get("title", "")).strip(): return f"у действия {a.get('id')} нет title"
@@ -44,7 +46,35 @@ def plugin_check(p):
         if not sc: return f"у действия {a.get('id')} нет сценария ни для одной ОС (windows / linux / mac)"
         if any(not isinstance(a[k], str) or len(a[k]) > 100000 for k in sc): return f"сценарий действия {a.get('id')}: строка до 100 КБ"
         if a.get("tmo") is not None and not (isinstance(a["tmo"], int) and 5 <= a["tmo"] <= 480): return f"tmo действия {a.get('id')}: минуты 5–480"
+        e = _params_check(a.get("params"))
+        if e: return f"params действия {a.get('id')}: {e}"
     return ""
+
+# Параметры действия: перед запуском пользователь выбирает значения (один вариант или несколько галочками);
+# в сценарий подставляется %RDS_P_<id>% — id выбранных вариантов через запятую (только [A-Za-z0-9_.-], проверяется сервером).
+PARAM_ID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+def _params_check(ps):
+    if ps is None: return ""
+    if not isinstance(ps, list) or len(ps) > 10: return "список до 10 параметров"
+    for x in ps:
+        if not isinstance(x, dict) or not PARAM_ID.match(str(x.get("id", ""))) or not str(x.get("title", "")).strip(): return "у параметра нужны id и title"
+        if x.get("type", "one") not in ("one", "multi"): return f"{x.get('id')}: type — one или multi"
+        it = x.get("items")
+        if not isinstance(it, list) or not it or len(it) > 50: return f"{x.get('id')}: items — от 1 до 50 вариантов"
+        if any(not isinstance(v, dict) or not PARAM_ID.match(str(v.get("id", ""))) for v in it): return f"{x.get('id')}: у варианта нужен id из A-Z a-z 0-9 _ . -"
+    return ""
+
+def params_values(a, given):
+    """Значения параметров из запроса → {id: 'v1,v2'}; неизвестные варианты отбрасываются, пустое — варианты по умолчанию (on)."""
+    out = {}
+    for x in a.get("params") or []:
+        ok = [str(v["id"]) for v in x["items"]]; g = (given or {}).get(x["id"])
+        vals = [str(v) for v in (g if isinstance(g, list) else [g] if g not in (None, "") else []) if str(v) in ok]
+        if not vals and isinstance(g, list) and x.get("type") == "multi": raise HTTPException(400, f"Выберите хотя бы один вариант: {x.get('title')}")
+        if not vals: vals = [str(v["id"]) for v in x["items"] if v.get("on")] or [ok[0]]
+        if x.get("type", "one") == "one": vals = vals[:1]
+        out[x["id"]] = ",".join(dict.fromkeys(vals))
+    return out
 
 def plugins_load():
     PLUGINS.clear(); PLUGINS_ALL.clear()
@@ -71,6 +101,7 @@ def _plugin_row(pid):
     return {"id": pid, "title": p.get("title", pid), "desc": p.get("desc", ""), "perm": p.get("perm") or "", "source": src, "enabled": pid in PLUGINS,
             "version": str(p.get("version", "")), "author": str(p.get("author", "")), "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
             "updated_at": int(f.stat().st_mtime), "origin": setting("plugin_origin_" + pid, ""),
+            "ui": bool(p.get("ui")),
             "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)]} for a in p.get("actions", [])]}
 
 @router.get("/admin/api/plugins/all")
@@ -138,10 +169,24 @@ def plugin_delete(pid: str, req: Request):
 @router.get("/admin/api/plugins")
 def plugins_list(req: Request):
     u = panel_user(req); pm = perms_ui(u)
-    return {"plugins": [{"id": p["id"], "title": p.get("title", p["id"]), "desc": p.get("desc", ""), "field": p.get("field", ""),
+    return {"plugins": [{"id": p["id"], "title": p.get("title", p["id"]), "desc": p.get("desc", ""), "field": p.get("field", ""), "ui": bool(p.get("ui")),
                          "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "confirm": a.get("confirm", ""), "danger": bool(a.get("danger")),
-                                      "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)]} for a in p.get("actions", [])]}
-                        for p in PLUGINS.values() if u["is_admin"] or pm.get("plugin:" + p["id"])]}
+                                      "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)], "params": a.get("params") or []} for a in p.get("actions", [])]}
+                        for p in PLUGINS.values() if _can(u, p, pm)]}
+
+def _can(u, p, pm=None):
+    """Право на плагин: своё «plugin:<id>» или (для плагинов интерфейса) любое из need — например, soft."""
+    if u["is_admin"]: return True
+    pm = pm if pm is not None else perms_ui(u)
+    return bool(pm.get("plugin:" + p["id"]) or (p.get("ui") and any(pm.get(k) for k in (p.get("need") or []) if isinstance(k, str))))
+
+@router.get("/admin/api/plugins/{pid}/ui.js")
+def plugin_ui(pid: str, req: Request):
+    """Код интерфейса плагина (поле ui) — для админки, если плагин включён и у пользователя есть его право."""
+    p = PLUGINS.get(pid)
+    if not p or not p.get("ui"): raise HTTPException(404)
+    if not _can(panel_user(req), p): raise HTTPException(403)
+    return PlainTextResponse("(()=>{\n" + p["ui"] + "\n})();\n", media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 @router.post("/admin/api/plugins/{pid}/{aid}")
 async def plugin_run(pid: str, aid: str, req: Request):
@@ -154,18 +199,21 @@ async def plugin_run(pid: str, aid: str, req: Request):
     pd = perm_devices(u, "plugin:" + pid)
     vis = {d["id"]: d for d in visible_devices(u) if pd is None or d["id"] in pd}   # право плагина может быть выдано только в группе
     made, skipped = 0, []
+    pv = params_values(a, j.get("params") if isinstance(j.get("params"), dict) else {})
+    sub = lambda t: re.sub(r"%RDS_P_([A-Za-z0-9_.-]{1,40})%", lambda m: pv.get(m.group(1), ""), t)
+    note = "; ".join(f"{x.get('title')}: {pv[x['id']]}" for x in a.get("params") or [])
     with db() as c:
         for i in ids:
             d = vis.get(i)
             if not d: continue
             plat = {"windows": "windows", "mac": "mac"}.get(dev_platform(d["os"]), "linux") if d["os"] else ""
-            src = a.get(plat) if plat else ""
+            src = sub(a.get(plat) or "") if plat else ""
             if not src: skipped.append(d["hostname"] or i); continue
             spec = {"kind": "ps1" if plat == "windows" else "script", "action": "install", "src": src, "args": "", "ukind": "", "uargs": "",
-                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}', "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}", "tmo": int(a.get("tmo") or 0)}
+                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}' + (f" ({note})" if note else "")[:200], "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}", "tmo": int(a.get("tmo") or 0)}
             c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,?,?,?,?,?)",
                       (i, None, spec["name"], "plugin", "queued", secrets_token(16), json.dumps(spec, ensure_ascii=False), u["username"], now()))
             made += 1
-    admin_log(u["username"], _ip(req), f"плагин {pid}: {aid}", f"{made} ПК")
+    admin_log(u["username"], _ip(req), f"плагин {pid}: {aid}", f"{made} ПК" + (f" · {note}" if note else ""))
     return {"ok": True, "queued": made, "skipped": skipped}
 

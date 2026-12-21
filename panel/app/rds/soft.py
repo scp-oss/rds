@@ -157,7 +157,7 @@ def _unzip(tid, zp, dest):
             with _tl: TASKS[tid]["total"] = tot
             done = 0; root = dest.resolve()
             for i in infos:
-                name = i.filename.replace("\\", "/")
+                name = _zname(i)   # cp866-имена старых архивов Windows — как в просмотре
                 t = (dest / name).resolve()
                 try: t.relative_to(root)   # zip-slip
                 except ValueError: raise RuntimeError("в архиве путь за пределами папки: " + name[:100])
@@ -189,6 +189,94 @@ async def soft_unzip(req: Request):
     threading.Thread(target=_unzip, args=(tid, full, dest), daemon=True).start()
     admin_log(u["username"], _ip(req), "хранилище ПО: распаковка", rel)
     return {"ok": True, "task": tid}
+
+# ---------------- просмотр без распаковки (плагин «Просмотр хранилища»): содержимое zip, текст, контрольная сумма
+ZIP_MAX_ENTRIES = 200000
+PEEK_MAX = 256 * 1024
+TEXT_EXT = {".txt", ".ini", ".cfg", ".conf", ".cmd", ".bat", ".ps1", ".sh", ".xml", ".json", ".log", ".md", ".csv", ".reg", ".inf", ".yml", ".yaml", ".config", ".nfo", ".htm", ".html"}
+
+def _zip_open(full):
+    if not full.is_file() or not zipfile.is_zipfile(full): raise HTTPException(400, "Это не zip или архив повреждён")
+    return zipfile.ZipFile(full)
+
+def _zname(i):
+    """Имя в архиве: старые архивы Windows пишут имена в cp866 без флага UTF-8."""
+    n = i.filename
+    if not (i.flag_bits & 0x800):
+        try: n = n.encode("cp437").decode("cp866")
+        except (UnicodeEncodeError, UnicodeDecodeError): pass
+    return n.replace("\\", "/")
+
+@router.get("/admin/api/soft/zip")
+def soft_zip_list(req: Request, path: str):
+    """Содержимое zip: [{n: путь, s: размер, c: сжато, t: время, d: папка}] — дерево строит браузер."""
+    _view(req); full, rel = _rel(path)
+    with _zip_open(full) as z:
+        il = z.infolist()
+        if len(il) > ZIP_MAX_ENTRIES: raise HTTPException(400, f"В архиве больше {ZIP_MAX_ENTRIES} файлов")
+        out = []
+        for i in il:
+            try: t = int(time.mktime(i.date_time + (0, 0, -1)))
+            except (OverflowError, ValueError): t = 0
+            out.append({"n": _zname(i).rstrip("/"), "s": i.file_size, "c": i.compress_size, "t": t, "d": i.is_dir(), "e": bool(i.flag_bits & 1)})
+    return {"path": rel, "size": full.stat().st_size, "entries": out}
+
+def _zip_entry(z, entry):
+    for i in z.infolist():
+        if _zname(i).rstrip("/") == entry and not i.is_dir(): return i
+    raise HTTPException(404, "В архиве нет такого файла")
+
+@router.get("/admin/api/soft/zipget")
+def soft_zip_get(req: Request, path: str, entry: str):
+    """Скачать один файл из zip без распаковки архива."""
+    u = _view(req); full, rel = _rel(path)
+    z = _zip_open(full); i = _zip_entry(z, entry)
+    if i.flag_bits & 1: z.close(); raise HTTPException(400, "Файл в архиве зашифрован")
+    admin_log(u["username"], _ip(req), "хранилище ПО: файл из архива", f"{rel} → {entry[:200]}")
+    from fastapi.responses import StreamingResponse
+    def gen():
+        try:
+            with z.open(i) as f:
+                while True:
+                    b = f.read(1 << 20)
+                    if not b: break
+                    yield b
+        finally: z.close()
+    name = entry.rsplit("/", 1)[-1]
+    return StreamingResponse(gen(), media_type="application/octet-stream",
+                             headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name), "Content-Length": str(i.file_size)})
+
+@router.get("/admin/api/soft/peek")
+def soft_peek(req: Request, path: str, entry: str = ""):
+    """Начало текстового файла (до 256 КБ) — из хранилища или из zip (entry)."""
+    _view(req); full, rel = _rel(path)
+    name = entry or full.name
+    if Path(name).suffix.lower() not in TEXT_EXT: raise HTTPException(400, "Просмотр — только для текстовых файлов")
+    if entry:
+        with _zip_open(full) as z:
+            i = _zip_entry(z, entry)
+            if i.flag_bits & 1: raise HTTPException(400, "Файл в архиве зашифрован")
+            with z.open(i) as f: b = f.read(PEEK_MAX + 1)
+    else:
+        if not full.is_file(): raise HTTPException(404, "Файла нет")
+        with open(full, "rb") as f: b = f.read(PEEK_MAX + 1)
+    cut = len(b) > PEEK_MAX; b = b[:PEEK_MAX]
+    for enc in ("utf-8-sig", "utf-16") if b[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1251"):
+        try: t = b.decode(enc); break
+        except UnicodeDecodeError: continue
+    else: t = b.decode("utf-8", "replace")
+    return {"name": name, "text": t, "cut": cut}
+
+@router.get("/admin/api/soft/hash")
+def soft_hash(req: Request, path: str):
+    """SHA-256 файла хранилища (сверка дистрибутива с сайтом производителя)."""
+    import hashlib
+    _view(req); full, rel = _rel(path)
+    if not full.is_file(): raise HTTPException(404, "Файла нет")
+    h = hashlib.sha256()
+    with open(full, "rb") as f:
+        for b in iter(lambda: f.read(4 << 20), b""): h.update(b)
+    return {"sha256": h.hexdigest(), "size": full.stat().st_size}
 
 # ---------------- агенты: доступ по заданию
 def _job_ok(jid, secret):

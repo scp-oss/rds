@@ -1,0 +1,130 @@
+{
+ "id": "office",
+ "title": "Microsoft Office",
+ "version": "1.0",
+ "author": "RDS",
+ "desc": "Установка Microsoft Office 2016–2024 из «Хранилища ПО»: загрузите туда папку OfficeLAN (OfficeLAN.exe и Office\\<версия>) — zip и «Распаковать». На ПК скачивается только нужное (версия, разрядность Windows, язык), установка тихая, активация — KMS из OfficeLAN.ini.",
+ "perm": "Плагин «Microsoft Office»: установка из хранилища",
+ "actions": [
+  {
+   "id": "install",
+   "title": "Установить Office…",
+   "tmo": 240,
+   "confirm": "Office встанет тихо в течение 15–60 минут (зависит от сети). Старые MSI-версии Office удаляются (RemoveMSI в OfficeLAN.ini).",
+   "params": [
+    {
+     "id": "ver",
+     "title": "Версия",
+     "type": "one",
+     "items": [
+      {
+       "id": "2024",
+       "title": "2024 LTSC",
+       "on": true
+      },
+      {
+       "id": "2021",
+       "title": "2021 LTSC"
+      },
+      {
+       "id": "2019",
+       "title": "2019"
+      },
+      {
+       "id": "2016",
+       "title": "2016"
+      }
+     ]
+    },
+    {
+     "id": "edition",
+     "title": "Редакция",
+     "type": "one",
+     "items": [
+      {
+       "id": "Standard",
+       "title": "Standard",
+       "on": true
+      },
+      {
+       "id": "ProPlus",
+       "title": "Professional Plus"
+      }
+     ]
+    },
+    {
+     "id": "apps",
+     "title": "Программы",
+     "type": "multi",
+     "hint": "Access и Publisher — только в Professional Plus",
+     "items": [
+      {
+       "id": "Word",
+       "title": "Word",
+       "on": true
+      },
+      {
+       "id": "Excel",
+       "title": "Excel",
+       "on": true
+      },
+      {
+       "id": "PowerPoint",
+       "title": "PowerPoint",
+       "on": true
+      },
+      {
+       "id": "Outlook",
+       "title": "Outlook"
+      },
+      {
+       "id": "OneNote",
+       "title": "OneNote"
+      },
+      {
+       "id": "Access",
+       "title": "Access"
+      },
+      {
+       "id": "Publisher",
+       "title": "Publisher"
+      }
+     ]
+    },
+    {
+     "id": "lang",
+     "title": "Язык",
+     "type": "one",
+     "items": [
+      {
+       "id": "ru-ru",
+       "title": "Русский",
+       "on": true
+      },
+      {
+       "id": "en-us",
+       "title": "English"
+      }
+     ]
+    },
+    {
+     "id": "act",
+     "title": "Активация",
+     "type": "one",
+     "items": [
+      {
+       "id": "kms",
+       "title": "KMS (из OfficeLAN.ini)",
+       "on": true
+      },
+      {
+       "id": "none",
+       "title": "Не активировать"
+      }
+     ]
+    }
+   ],
+   "windows": "# Office из хранилища ПО: находит папку с OfficeLAN.exe, качает только нужное (версия, разрядность, язык) и ставит тихо.\n$ErrorActionPreference = 'Stop'\ntry { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}\n$S = '%RDS_SOFT%'; $Ver = '%RDS_P_ver%'; $Ed = '%RDS_P_edition%'; $Apps = '%RDS_P_apps%'; $Lang = '%RDS_P_lang%'; $Act = '%RDS_P_act%'\n$os = [Environment]::OSVersion.Version; $old = ($os.Major -lt 10)\n$arch = '32'; if ([IntPtr]::Size -eq 8 -or $env:PROCESSOR_ARCHITEW6432) { $arch = '64' }\n$wc = New-Object Net.WebClient\nfunction Url([string]$rel) { $p = ($rel.Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'; return $S + '/' + $p }\n$list = @()\nforeach ($l in $wc.DownloadString($S + '/?ls=1').Split(\"`n\")) { $t = $l.Trim(); if ($t) { $i = $t.IndexOf(\"`t\"); $list += ,@([int64]$t.Substring(0, $i), $t.Substring($i + 1)) } }\n$exe = $list | Where-Object { $_[1] -match '(^|/)OfficeLAN\\.exe$' } | Sort-Object { $_[1].Length } | Select-Object -First 1\nif (-not $exe) { Write-Output 'В хранилище нет OfficeLAN.exe — загрузите папку OfficeLAN (zip и «Распаковать»)'; exit 3 }\n$base = ''; if ($exe[1].Contains('/')) { $base = $exe[1].Substring(0, $exe[1].LastIndexOf('/') + 1) }\n$key = $Ver\nif ($Ver -eq '2016' -and -not $old -and ($list | Where-Object { $_[1].StartsWith($base + 'Office/2016w10/') })) { $key = '2016w10' }\n$pre = $base + 'Office/' + $key + '/'\nif (-not ($list | Where-Object { $_[1].StartsWith($pre) })) { Write-Output ('В хранилище нет дистрибутива Office ' + $Ver + ' (папка ' + $pre + ')'); exit 4 }\n$lcid = @{ 'ru-ru' = '1049'; 'en-us' = '1033' }; $other = '32'; $ox = 'x86'; $mx = 'x64'; if ($arch -eq '32') { $other = '64'; $ox = 'x64'; $mx = 'x86' }\n$need = @()\nforeach ($f in $list) {\n    $r = $f[1]; if (-not $r.StartsWith($base)) { continue }; $rel = $r.Substring($base.Length)\n    if ($rel -match '^(OfficeLAN\\.exe|OfficeLAN\\.exe\\.config|OfficeLAN\\.ini|setup\\.exe)$') { $need += ,$f; continue }\n    if ($rel -match '^utilities/(odt-win7|redist)/') { if ($old) { $need += ,$f }; continue }\n    if ($rel -match '^utilities/office-C2R-to-VOL-master/') { if ($key -like '2016*') { $need += ,$f }; continue }\n    if (-not $r.StartsWith($pre)) { continue }\n    $n = $r.Substring($r.LastIndexOf('/') + 1).ToLower()\n    if ($n -match ('^(v|i|s|sa)' + $other + '[\\d_.]')) { continue }\n    if ($n -match ('^stream\\.' + $ox + '\\.')) { continue }\n    if ($n -match '^stream\\.x(64|86)\\.([a-z]{2}-[a-z]{2})\\.dat$' -and $Matches[2] -ne $Lang -and $Matches[2] -ne 'x-none') { continue }\n    if ($n -match '^(i|s)(64|32)(\\d{4,5})\\.cab$' -and $Matches[3] -ne $lcid[$Lang]) { continue }\n    $need += ,$f\n}\n$dir = Join-Path $env:ProgramData 'RDS\\OfficeLAN'\n$tot = 0; foreach ($f in $need) { $tot += $f[0] }\n$drv = (Get-Item $env:ProgramData).PSDrive.Name; $free = (Get-PSDrive $drv).Free\nif ($free -lt ($tot * 2 + 2GB)) { Write-Output ('Мало места на ' + $drv + ': нужно ~' + [math]::Round(($tot * 2 + 2GB) / 1GB, 1) + ' ГБ, свободно ' + [math]::Round($free / 1GB, 1) + ' ГБ'); exit 5 }\nWrite-Output ('Office ' + $Ver + ' ' + $Ed + ' x' + $arch + ' ' + $Lang + ': качаю ' + $need.Count + ' файлов, ' + [math]::Round($tot / 1GB, 2) + ' ГБ')\n$done = 0\nforeach ($f in $need) {\n    $dst = Join-Path $dir ($f[1].Substring($base.Length).Replace('/', '\\'))\n    if ((Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst).Length -eq $f[0]) { $done += $f[0]; continue }   # уже скачан (повтор задания)\n    New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null\n    $ok = $false\n    for ($k = 1; $k -le 3 -and -not $ok; $k++) { try { $wc.DownloadFile((Url $f[1]), $dst); $ok = ((Get-Item -LiteralPath $dst).Length -eq $f[0]) } catch { Start-Sleep 5 } }\n    if (-not $ok) { Write-Output ('Не скачался ' + $f[1]); exit 6 }\n    $done += $f[0]\n}\nWrite-Output 'Скачано, запускаю установку'\n$a = @('/silent', '/version:' + $Ver, '/edition:' + $Ed, '/arch:' + $arch, '/lang:' + $Lang, '/apps:' + $Apps)\nif ($Act -eq 'none') { $a += '/noact' }\n$p = Start-Process -FilePath (Join-Path $dir 'OfficeLAN.exe') -ArgumentList $a -WorkingDirectory $dir -Wait -PassThru\n$code = $p.ExitCode\ntry { Remove-Item -LiteralPath (Join-Path $dir 'Office') -Recurse -Force -ErrorAction SilentlyContinue } catch {}   # дистрибутив больше не нужен\nWrite-Output ('OfficeLAN завершился с кодом ' + $code)\nexit $code\n"
+  }
+ ]
+}

@@ -352,6 +352,25 @@ async def device_fav(i: str, req: Request):
     return {"ok": True}
 
 
+@router.post("/admin/api/devices/update")
+async def devices_bulk_update(req: Request):
+    """Обновить RustDesk на выбранных ПК (то же, что кнопка в карточке): агент заберёт команду в течение 5 мин.
+    По умолчанию пропускает ПК, где уже стоит версия сборки панели (all=1 — всем)."""
+    u = need_perm(req, "update"); csrf(req); stepup(req, "обновление RustDesk на ПК (несколько)"); j = await body_json(req)
+    ids = [str(i) for i in (j.get("ids") or []) if ID_RX.match(str(i))][:5000]
+    if not u["is_admin"]:
+        vis = perm_devices(u, "update"); ids = [i for i in ids if i in vis]
+    latest = current_version() or ""; force = bool(j.get("all"))
+    queued, same, noagent = 0, 0, []
+    with db() as c:
+        for i in ids:
+            r = c.execute("select version, agent_at, hostname from devices where id=?", (i,)).fetchone()
+            if not r: continue
+            if not force and latest and str(r["version"] or "") == latest: same += 1; continue
+            c.execute("update devices set cmd='update', cmd_at=?, cmd_result='' where id=?", (str(now()), i)); queued += 1
+            if now() - int(r["agent_at"] or 0) > 86400: noagent.append(r["hostname"] or i)
+    return {"ok": True, "queued": queued, "same": same, "latest": latest, "noagent": noagent[:50]}
+
 @router.post("/admin/api/devices/delete")
 async def devices_bulk_delete(req: Request):
     """Удалить выбранные устройства из панели (и старые записи из базы hbbs). RustDesk на самих ПК не трогается."""

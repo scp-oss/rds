@@ -47,16 +47,24 @@ $('#plb').addEventListener('click',async e=>{const b=e.target.closest('button[da
  const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
  toast({on:'Плагин включён',off:'Плагин выключен',del:'Плагин удалён'}[a]);plTab();plugLoad()});
 // ---- плагины-действия (/admin/api/plugins; своё право у каждого)
-let PLUG=[];async function plugLoad(){try{PLUG=(await api('/admin/api/plugins')).plugins||[]}catch(_){PLUG=[]}
+let PLUG=[];const PLUI=new Set();async function plugLoad(){try{PLUG=(await api('/admin/api/plugins')).plugins||[]}catch(_){PLUG=[]}
+ PLUG.filter(p=>p.ui&&!PLUI.has(p.id)).forEach(p=>{PLUI.add(p.id);const sc=document.createElement('script');sc.src='/admin/api/plugins/'+encodeURIComponent(p.id)+'/ui.js';document.body.appendChild(sc)});   // плагины интерфейса: свой код в админке
  $('#bulkPlug').innerHTML=PLUG.flatMap(p=>p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" title="${esc(p.title)}: ${esc(a.title)} на выбранных ПК">${esc(a.title)}</button>`)).join('')}
 function plugActs(field,id){const p=PLUG.find(x=>x.field==field);if(!p)return'';return `<span class="plugacts">${p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" data-id="${esc(id)}">${esc(a.title)}</button>`).join('')}</span>`}
 document.addEventListener('click',async e=>{const b=e.target.closest('button[data-plug]');if(!b)return;const [pid,aid]=b.dataset.plug.split('/'),p=PLUG.find(x=>x.id==pid),a=p&&p.actions.find(x=>x.id==aid);if(!a)return;
  const ids=b.dataset.id?[b.dataset.id]:[...SEL];if(!ids.length){toast('Выберите компьютеры');return}
  const names=ids.map(i=>{const x=all.find(y=>y.id==i)||{};return x.hostname||i}).slice(0,10).join(', ')+(ids.length>10?' …':'');
- if(!confirm((a.confirm||a.title+'?')+'\n\nКомпьютеры ('+ids.length+'): '+names))return;
- const r=await fetch('/admin/api/plugins/'+pid+'/'+aid,{method:'POST',headers:H,body:JSON.stringify({ids})});const d=await r.json().catch(()=>({}));
- if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
- toast(`${a.title}: задание отправлено на ${d.queued} ПК`+(d.skipped&&d.skipped.length?` · нет сценария для ОС: ${d.skipped.slice(0,3).join(', ')}`:'')+' — агент выполнит в течение минуты')});
+ const run=async params=>{const r=await fetch('/admin/api/plugins/'+pid+'/'+aid,{method:'POST',headers:H,body:JSON.stringify({ids,params})});const d=await r.json().catch(()=>({}));
+  if(!r.ok){toast(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status);return false}
+  toast(`${a.title}: задание отправлено на ${d.queued} ПК`+(d.skipped&&d.skipped.length?` · нет сценария для ОС: ${d.skipped.slice(0,3).join(', ')}`:'')+' — агент выполнит в течение минуты');return true};
+ if(!(a.params||[]).length){if(!confirm((a.confirm||a.title+'?')+'\n\nКомпьютеры ('+ids.length+'): '+names))return;run({});return}
+ // параметры действия: один вариант (кнопки) или несколько (галочки)
+ $('#dpc').innerHTML=`<h3>${esc(p.title)}: ${esc(a.title)}</h3><p class="sub">${esc(a.confirm||'')}${a.confirm?'<br>':''}Компьютеры (${ids.length}): ${esc(names)}</p>
+ ${a.params.map(x=>`<fieldset class="ppar" data-p="${esc(x.id)}" data-t="${x.type=='multi'?'m':'o'}" style="border:1px solid var(--line);border-radius:10px;margin:0 0 10px;padding:8px 12px"><legend style="padding:0 6px;font-weight:500">${esc(x.title)}</legend>
+  ${x.hint?`<div class="mut" style="font-size:12px;margin:0 0 6px">${esc(x.hint)}</div>`:''}<div style="display:flex;flex-wrap:wrap;gap:6px 16px">${x.items.map((v,k)=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="${x.type=='multi'?'checkbox':'radio'}" name="pp_${esc(x.id)}" value="${esc(v.id)}" ${(x.type=='multi'?v.on:(v.on||(!x.items.some(y=>y.on)&&k==0)))?'checked':''}>${esc(v.title||v.id)}</label>`).join('')}</div></fieldset>`).join('')}
+ <div class="row"><button id="dpNo">Отмена</button><button class="${a.danger?'d':'p'}" id="ppGo" type="button">Запустить</button></div>`;$('#dpm').classList.add('on');
+ $('#ppGo').onclick=async ev=>{const params={};let bad='';document.querySelectorAll('#dpc .ppar').forEach(f=>{const v=[...f.querySelectorAll('input:checked')].map(i=>i.value);if(!v.length)bad=f.querySelector('legend').textContent;params[f.dataset.p]=f.dataset.t=='m'?v:(v[0]||'')});
+  if(bad){toast('Выберите: '+bad);return}ev.target.disabled=true;if(await run(params))$('#dpm').classList.remove('on');else ev.target.disabled=false}});
 
 // вход через домен (Kerberos): keytab, включение, состояние
 async function krbLoad(){let d;try{d=await api('/admin/api/kerberos')}catch(_){return}const need='HTTP/'+d.host+'@'+d.realm,has=(d.principals||[]).includes(need);
@@ -218,8 +226,32 @@ document.querySelector('.tabs.main button[data-tab=ad]').addEventListener('click
 // техник: массовая установка ПО на выбранные ПК (только из каталога)
 $('#bulkSw').onclick=async()=>{const ids=[...SEL];if(!ids.length)return;let d;try{d=await api('/admin/api/pkgs')}catch(_){toast('Нет доступа к каталогу ПО');return}
  const ps=d.pkgs||[];if(!ps.length){toast('Каталог ПО пуст');return}
- $('#dpc').innerHTML=`<h3>ПО для выбранных компьютеров (${ids.length})</h3><p class="sub">Программа из каталога и действие. Компьютеры с другой ОС будут пропущены.</p><div class="adf"><label>Программа<select id="bsP">${ps.map(p=>`<option value="${p.id}">${esc(p.name)} — ${esc(PLAT[p.platform]||p.platform)}</option>`).join('')}</select></label><label>Действие<select id="bsA"><option value="auto">Установить / обновить</option><option value="uninstall">Удалить</option></select></label><button class="p" id="bsGo" type="button">Далее</button></div>`;
- $('#dpm').classList.add('on');$('#bsGo').onclick=()=>{const p=ps.find(x=>x.id==$('#bsP').value);openDeploy({pkg:p,action:$('#bsA').value,devices:ids})}};
+ const plats=new Set(ids.map(i=>devPlat((all.find(x=>x.id==i)||{}).os)));const mine=ps.filter(p=>plats.has(p.platform)),other=ps.filter(p=>!plats.has(p.platform));
+ const li=p=>`<label><input type="checkbox" value="${p.id}"><span>${esc(p.name)}</span><span class="own" style="color:var(--mut)">${esc(PLAT[p.platform]||p.platform)}</span></label>`;
+ $('#dpc').innerHTML=`<h3>ПО для выбранных компьютеров (${ids.length})</h3><p class="sub">Отметьте одну или несколько программ — на каждом ПК они встанут по очереди. Компьютеры с другой ОС для программы пропускаются.</p>
+ <div class="seg" id="bsA" style="margin:0 0 10px"><button type="button" data-a="auto" class="on">Установить / обновить</button><button type="button" data-a="uninstall">Удалить</button></div>
+ <input type="search" id="bsQ" placeholder="Поиск по каталогу"><div class="dl" id="bsL">${mine.map(li).join('')}${other.length?`<div class="mut" style="padding:6px 10px">Для других ОС</div>`+other.map(li).join(''):''}</div>
+ <div class="row"><span class="mut" id="bsN" style="margin-right:auto;align-self:center">Выбрано: 0</span><button id="dpNo">Отмена</button><button class="p" id="bsGo" type="button" disabled>Далее</button></div>`;
+ $('#dpm').classList.add('on');let act='auto';const sel=()=>[...document.querySelectorAll('#bsL input:checked')].map(x=>ps.find(p=>p.id==x.value)).filter(Boolean);
+ $('#bsA').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;act=b.dataset.a;$('#bsA').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b))};
+ $('#bsQ').oninput=()=>{const q=$('#bsQ').value.toLowerCase();document.querySelectorAll('#bsL label').forEach(l=>l.hidden=q&&!l.textContent.toLowerCase().includes(q))};
+ $('#bsL').onchange=()=>{const n=sel().length;$('#bsN').textContent='Выбрано: '+n;$('#bsGo').disabled=!n};
+ $('#bsGo').onclick=()=>{const list=sel();if(!list.length)return;if(list.length==1){openDeploy({pkg:list[0],action:act,devices:ids});return}bsConfirm(list,act,ids)}};
+// несколько программ на выбранные ПК: одно подтверждение, задания по каждой программе (на ПК — по очереди)
+function bsConfirm(list,act,ids){const un=act=='uninstall';
+ const rows=list.map(p=>{const n=ids.filter(i=>devPlat((all.find(x=>x.id==i)||{}).os)==p.platform).length;return `<li>${esc(p.name)} <span class="mut">${esc(PLAT[p.platform]||p.platform)} · ${n?n+' ПК':'нет подходящих ПК'}</span></li>`}).join('');
+ $('#dpc').innerHTML=`<h3>${un?'Удалить':'Установить / обновить'} ${list.length} программ на ${ids.length} ПК?</h3><p class="sub">${un?'<b style="color:var(--err)">Программы будут удалены.</b> ':''}Агент выполнит задания по очереди от имени SYSTEM / root; где программа уже стоит — обновит.</p><ul class="cl">${rows}</ul>
+ <div class="row"><button id="dpNo">Отмена</button><button class="${un?'d':'p'}" id="bsRun" type="button">${un?'Удалить':'Подтвердить'}</button></div>`;
+ $('#bsRun').onclick=async e=>{e.target.disabled=true;let q=0,sk=0,err=[];
+  for(const p of list){const r=await fetch('/admin/api/jobs',{method:'POST',headers:H,body:JSON.stringify({package_id:p.id,action:act,devices:ids})});const d=await r.json().catch(()=>({}));
+   if(!r.ok){err.push(p.name+': '+(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||r.status));if(r.status==403)break;continue}q+=d.queued||0;sk+=(d.skipped||[]).length}
+  $('#dpm').classList.remove('on');toast('Поставлено заданий: '+q+(sk?' · пропущено (другая ОС): '+sk:'')+(err.length?' · ошибки: '+err.join('; '):''));if(!$('#tabSw').hidden)jobsLoad()}}
+$('#bulkUpd').onclick=async()=>{const ids=[...SEL];if(!ids.length)return;
+ const names=ids.map(i=>{const x=all.find(y=>y.id==i)||{};return '• '+(x.hostname||'—')+' — '+(x.version||'версия ?')}).slice(0,15).join('\n')+(ids.length>15?'\n… и ещё '+(ids.length-15):'');
+ if(!confirm('Обновить RustDesk на '+ids.length+' ПК до версии сборки панели?\n\n'+names+'\n\nАгент заберёт команду в течение 5 минут; связь с ПК на время установки прервётся на ~1 мин. ПК, где версия уже последняя, пропускаются.'))return;
+ const r=await fetch('/admin/api/devices/update',{method:'POST',headers:H,body:JSON.stringify({ids})});const d=await r.json().catch(()=>({}));
+ if(!r.ok){toast(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status);return}
+ toast('Обновление до '+(d.latest||'последней версии')+': '+d.queued+' ПК'+(d.same?' · уже последняя: '+d.same:'')+(d.noagent&&d.noagent.length?' · агент давно не отвечал: '+d.noagent.slice(0,5).join(', '):''));load()};
 
 // ---------------- API-токены
 async function apitOpen(newTok){sideClose();let d;try{d=await api('/admin/api/api-tokens')}catch(_){toast('Ошибка');return}
