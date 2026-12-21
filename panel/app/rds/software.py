@@ -24,7 +24,8 @@ router = APIRouter()
 
 
 PKG_DIR = D / "pkgs"
-SW_KINDS = {"windows": ("msi", "exe", "ps1", "winget"), "linux": ("pkg", "script"), "mac": ("macpkg", "script")}
+SW_KINDS = {"windows": ("msi", "exe", "ps1", "winget", "plugin"), "linux": ("pkg", "script", "plugin"), "mac": ("macpkg", "script", "plugin")}
+FILE_KINDS = ("msi", "exe", "macpkg")   # установщик: загруженный файл, ссылка или файл из хранилища (soft:путь)
 SW_ACTIONS = ("install", "upgrade", "uninstall", "auto")   # auto: стоит на ПК → обновить, нет → установить
 JOB_TIMEOUT = 2 * 3600   # запасной срок для заданий без tmo (поставлены до 1.0.5)
 def job_tmo():
@@ -83,6 +84,12 @@ def _learn_names(i, raw):
 
 def _job_spec(p, action):
     """Снимок того, что агенту надо сделать (правка программы в каталоге не меняет уже поставленные задания)."""
+    src = p["source"] or ""
+    if p["kind"] in FILE_KINDS and not p["file"] and src.startswith("soft:"):   # файл из хранилища ПО: имя — из пути
+        return {**_job_spec_raw(p, action), "fname": src.rsplit("/", 1)[-1]}
+    return _job_spec_raw(p, action)
+
+def _job_spec_raw(p, action):
     return {"kind": p["kind"], "action": action, "src": p["source"] or "", "args": p["install_args"] or "",
             "ukind": p["uninstall_kind"] or "", "uargs": p["uninstall_args"] or "", "name": p["detect_name"] or p["name"] or "",
             "cfg": p["config"] or "", "post": p["post_script"] or "", "file": p["file"] or "", "fname": p["file_name"] or "", "sha": p["sha256"] or ""}
@@ -104,6 +111,8 @@ def _next_job(c, i):
         if p and not (p["detect_name"] or "").strip() and r and (r["software"] or "").strip():
             c.execute("update sw_jobs set sw_before=? where id=?", (json.dumps(_sw_names(r["software"]), ensure_ascii=False), j["id"]))
     url = f"{API_URL}/api/rds/pkgfile/{j['id']}/{j['secret']}" if sp.get("file") else (sp.get("src") if re.match(r"^https?://", sp.get("src") or "") else "")
+    if not url and sp.get("kind") in FILE_KINDS and str(sp.get("src") or "").startswith("soft:"):   # файл хранилища — по адресу этого задания
+        url = f"{API_URL}/api/rds/soft/{j['id']}/{j['secret']}/" + urllib.parse.quote(sp["src"][5:].strip("/"))
     out = {"id": str(j["id"]), "act": sp.get("action", ""), "kind": sp.get("kind", ""), "sha": sp.get("sha", ""), "fname": sp.get("fname", ""), "tmo": str(tmo)}
     soft = f"{API_URL}/api/rds/soft/{j['id']}/{j['secret']}"   # хранилище ПО для этого задания (действует, пока задание выполняется)
     for k in ("src", "args", "ukind", "uargs", "name", "cfg", "post"): out[k + "_b64"] = _b64(str(sp.get(k) or "").replace("%RDS_SOFT%", soft))
@@ -163,6 +172,22 @@ async def admin_pkg_save(req: Request):
     f = {"name": name, "platform": plat, "kind": kind, "source": clip(j.get("source"), 20000), "install_args": clip(j.get("install_args"), 2000),
          "uninstall_kind": clip(j.get("uninstall_kind"), 20), "uninstall_args": clip(j.get("uninstall_args"), 20000),
          "detect_name": clip(j.get("detect_name"), 200), "config": clip(j.get("config"), 20000), "post_script": clip(j.get("post_script"), 20000), "note": clip(j.get("note"), 500), "updated_at": now()}
+    if kind == "plugin":   # программа каталога = действие плагина с сохранёнными параметрами (source «плагин/действие», install_args — JSON параметров)
+        from rds.plugins import PLUGINS, params_values
+        m = re.fullmatch(r"([a-z0-9_-]{2,30})/([a-z0-9_-]{1,30})", f["source"].strip())
+        pl = PLUGINS.get(m.group(1)) if m else None
+        a = next((x for x in (pl or {}).get("actions", []) if x.get("id") == m.group(2) and x.get("catalog")), None) if pl else None
+        if not a: raise HTTPException(400, "Нет такого действия плагина для каталога (плагин выключен?)")
+        if not a.get(plat): raise HTTPException(400, f"У действия плагина нет сценария для {plat}")
+        try: given = json.loads(f["install_args"] or "{}")
+        except ValueError: raise HTTPException(400, "Параметры плагина: неверный JSON")
+        params_values(a, given if isinstance(given, dict) else {})
+        f.update(source=m.group(0), install_args=json.dumps(given if isinstance(given, dict) else {}, ensure_ascii=False), uninstall_kind="", uninstall_args="", config="", post_script="")
+    elif kind in FILE_KINDS and f["source"].strip().startswith("soft:"):
+        from rds.soft import _rel
+        full, rel = _rel(f["source"].strip()[5:])
+        if not full.is_file(): raise HTTPException(400, "В хранилище нет такого файла")
+        f["source"] = "soft:" + rel
     with db() as c:
         pid = int(j.get("id") or 0)
         if pid:
@@ -222,8 +247,14 @@ async def admin_jobs_create(req: Request):
         if j.get("package_id"):
             p = c.execute("select * from sw_packages where id=?", (int(j["package_id"]),)).fetchone()
             if not p: raise HTTPException(404, "Программы нет в каталоге")
-            if p["kind"] in ("msi", "exe", "macpkg") and action != "uninstall" and not p["file"] and not re.match(r"^https?://", p["source"] or ""):
+            if p["kind"] in FILE_KINDS and action != "uninstall" and not p["file"] and not re.match(r"^(https?://|soft:)", p["source"] or ""):
                 raise HTTPException(400, "Для этой программы не загружен установщик и не указана ссылка")
+            if p["kind"] == "plugin":
+                from rds.plugins import PLUGINS
+                ppid, paid = (p["source"] or "/").split("/", 1); pa = next((x for x in (PLUGINS.get(ppid) or {}).get("actions", []) if x.get("id") == paid), None)
+                if not pa: raise HTTPException(400, "Плагин этой программы выключен или удалён")
+                if action == "upgrade": raise HTTPException(400, "Программа плагина обновляется своим способом (для Office — сервер обновлений); «Обновить» не нужно")
+                if action == "uninstall" and not pa.get("uninstall"): raise HTTPException(400, "У действия плагина нет удаления")
             spec = _job_spec(p, action if action != "auto" else "install"); plat = p["platform"]; pname = p["name"]; pkg_id = p["id"]
         else:
             name = clip(j.get("name"), 200).strip()
@@ -234,6 +265,18 @@ async def admin_jobs_create(req: Request):
         upg_ok = p is not None and p["kind"] in ("pkg", "winget", "msi", "exe", "macpkg")
         for d in devs:
             if plat and osmap.get(d) != plat: skipped.append(d); continue
+            if p is not None and p["kind"] == "plugin":   # действие плагина с параметрами из каталога
+                from rds.plugins import plugin_spec
+                if action == "auto" and _installed_on(c, d, p): skipped.append(d); continue   # уже стоит — не переустанавливаем
+                try: given = json.loads(p["install_args"] or "{}")
+                except ValueError: given = {}
+                sp, _ = plugin_spec(ppid, pa["uninstall"] if action == "uninstall" else paid, given if action != "uninstall" else {}, plat)
+                if not sp: skipped.append(d); continue
+                act = "uninstall" if action == "uninstall" else "install"; cnt["install"] += action == "auto"
+                sp = {**sp, "action": act, "name": p["name"]}
+                c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,'queued',?,?,?,?)",
+                          (d, pkg_id, pname, act, secrets_token(16), json.dumps(sp, ensure_ascii=False), me, now())); n += 1
+                continue
             if spec["kind"] == "byname": spec = {**spec, "plat": osmap.get(d, "")}
             act, sp = action, spec
             if action == "auto":   # по списку установленного ПО этого ПК (данные агента)

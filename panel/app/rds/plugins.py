@@ -48,6 +48,14 @@ def plugin_check(p):
         if a.get("tmo") is not None and not (isinstance(a["tmo"], int) and 5 <= a["tmo"] <= 480): return f"tmo действия {a.get('id')}: минуты 5–480"
         e = _params_check(a.get("params"))
         if e: return f"params действия {a.get('id')}: {e}"
+        if a.get("catalog") is not None and not isinstance(a["catalog"], bool): return f"catalog действия {a.get('id')}: true / false"
+        if a.get("uninstall") is not None and a["uninstall"] not in [x.get("id") for x in acts]: return f"uninstall действия {a.get('id')}: id другого действия"
+    inv = p.get("inventory")
+    if inv is not None:
+        if not isinstance(inv, dict) or not isinstance(inv.get("match"), str) or not 0 < len(inv["match"]) <= 300: return "inventory: {match: регулярное выражение до 300 символов, action}"
+        try: re.compile(inv["match"])
+        except re.error as x: return f"inventory.match: {x}"
+        if inv.get("action") not in [x.get("id") for x in acts]: return "inventory.action: id действия плагина"
     return ""
 
 # Параметры действия: перед запуском пользователь выбирает значения (один вариант или несколько галочками);
@@ -170,7 +178,9 @@ def plugin_delete(pid: str, req: Request):
 def plugins_list(req: Request):
     u = panel_user(req); pm = perms_ui(u)
     return {"plugins": [{"id": p["id"], "title": p.get("title", p["id"]), "desc": p.get("desc", ""), "field": p.get("field", ""), "ui": bool(p.get("ui")),
+                         "inventory": p.get("inventory") or None,
                          "actions": [{"id": a["id"], "title": a.get("title", a["id"]), "confirm": a.get("confirm", ""), "danger": bool(a.get("danger")),
+                                      "catalog": bool(a.get("catalog")), "uninstall": a.get("uninstall") or "",
                                       "platforms": [k for k in ("windows", "linux", "mac") if a.get(k)], "params": a.get("params") or []} for a in p.get("actions", [])]}
                         for p in PLUGINS.values() if _can(u, p, pm)]}
 
@@ -188,6 +198,29 @@ def plugin_ui(pid: str, req: Request):
     if not _can(panel_user(req), p): raise HTTPException(403)
     return PlainTextResponse("(()=>{\n" + p["ui"] + "\n})();\n", media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-store"})
 
+def plugin_spec(pid, aid, given, plat, note_extra=""):
+    """Задание действия плагина для ПК платформы plat → (spec, текст выбранных параметров) или (None, '') — нет сценария для этой ОС.
+    Общий путь для кнопок плагина и программ каталога типа «плагин»."""
+    p = PLUGINS.get(pid)
+    if not p: raise HTTPException(400, f"Плагин «{pid}» выключен или не установлен")
+    a = next((x for x in p.get("actions", []) if x.get("id") == aid), None)
+    if not a: raise HTTPException(400, f"У плагина «{pid}» нет действия «{aid}»")
+    pv = params_values(a, given if isinstance(given, dict) else {})
+    from rds.soft import offupd_url
+    ou = offupd_url()
+    src = a.get(plat) or ""
+    if not src: return None, ""
+    src = re.sub(r"%RDS_P_([A-Za-z0-9_.-]{1,40})%", lambda m: pv.get(m.group(1), ""), src).replace("%RDS_OFFUPD%", ou)
+    note = "; ".join(f"{x.get('title')}: {_ptitle(x, pv[x['id']])}" for x in a.get("params") or [])
+    spec = {"kind": "ps1" if plat == "windows" else "script", "action": "install", "src": src, "args": "", "ukind": "", "uargs": "",
+            "name": f'{p.get("title", pid)}: {a.get("title", aid)}' + (f" ({note})" if note else "")[:600], "cfg": "", "post": "", "file": "", "fname": "", "sha": "",
+            "plugin": f"{pid}/{aid}", "tmo": int(a.get("tmo") or 0)}
+    return spec, note
+
+def _ptitle(x, v):
+    t = {str(i["id"]): str(i.get("title") or i["id"]) for i in x.get("items") or []}
+    return ", ".join(t.get(k, k) for k in v.split(",") if k)
+
 @router.post("/admin/api/plugins/{pid}/{aid}")
 async def plugin_run(pid: str, aid: str, req: Request):
     p = PLUGINS.get(pid)
@@ -199,20 +232,16 @@ async def plugin_run(pid: str, aid: str, req: Request):
     pd = perm_devices(u, "plugin:" + pid)
     vis = {d["id"]: d for d in visible_devices(u) if pd is None or d["id"] in pd}   # право плагина может быть выдано только в группе
     made, skipped = 0, []
-    pv = params_values(a, j.get("params") if isinstance(j.get("params"), dict) else {})
-    from rds.soft import offupd_url
-    ou = offupd_url()
-    sub = lambda t: re.sub(r"%RDS_P_([A-Za-z0-9_.-]{1,40})%", lambda m: pv.get(m.group(1), ""), t).replace("%RDS_OFFUPD%", ou)
-    note = "; ".join(f"{x.get('title')}: {pv[x['id']]}" for x in a.get("params") or [])
+    given = j.get("params") if isinstance(j.get("params"), dict) else {}
+    pv = params_values(a, given)   # проверка значений до постановки заданий
+    note = "; ".join(f"{x.get('title')}: {_ptitle(x, pv[x['id']])}" for x in a.get("params") or [])
     with db() as c:
         for i in ids:
             d = vis.get(i)
             if not d: continue
             plat = {"windows": "windows", "mac": "mac"}.get(dev_platform(d["os"]), "linux") if d["os"] else ""
-            src = sub(a.get(plat) or "") if plat else ""
-            if not src: skipped.append(d["hostname"] or i); continue
-            spec = {"kind": "ps1" if plat == "windows" else "script", "action": "install", "src": src, "args": "", "ukind": "", "uargs": "",
-                    "name": f'{p.get("title", pid)}: {a.get("title", aid)}' + (f" ({note})" if note else "")[:200], "cfg": "", "post": "", "file": "", "fname": "", "sha": "", "plugin": f"{pid}/{aid}", "tmo": int(a.get("tmo") or 0)}
+            spec = plugin_spec(pid, aid, given, plat)[0] if plat else None
+            if not spec: skipped.append(d["hostname"] or i); continue
             c.execute("insert into sw_jobs(device_id, package_id, pkg_name, action, status, secret, spec, created_by, created_at) values(?,?,?,?,?,?,?,?,?)",
                       (i, None, spec["name"], "plugin", "queued", secrets_token(16), json.dumps(spec, ensure_ascii=False), u["username"], now()))
             made += 1

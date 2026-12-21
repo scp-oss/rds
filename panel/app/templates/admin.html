@@ -101,15 +101,16 @@
 <div class="ptop"><label>Название<input type="text" id="pName" required maxlength="120" placeholder="например, 7-Zip"></label>
 <label>Платформа<select id="pPlat"><option value="windows">Windows</option><option value="linux">Linux</option><option value="mac">macOS</option></select></label>
 <label>Тип установки<select id="pKind"></select></label>
-<label id="pFileL" class="drop" title="Перетащите файл сюда или нажмите, чтобы выбрать"><input type="file" id="pFile" accept=".msi,.exe,.pkg,.ps1,.sh"><span class="dz">📦 Перетащите сюда установщик или скрипт</span><span class="mut dzh">.msi · .exe · .pkg · .ps1 · .sh — название и тип подставятся сами</span><span class="dzb">Выбрать файл</span><span class="mut" id="pFileI"></span></label>
+<label id="pFileL" class="drop" title="Перетащите файл сюда или нажмите, чтобы выбрать"><input type="file" id="pFile" accept=".msi,.exe,.pkg,.ps1,.sh"><span class="dz">📦 Перетащите сюда установщик или скрипт</span><span class="mut dzh">.msi · .exe · .pkg · .ps1 · .sh — название и тип подставятся сами</span><span class="dzb">Выбрать файл</span><span class="mut" id="pFileI"></span></label><button type="button" id="pSoftB" hidden title="Взять установщик, который уже лежит в «Хранилище ПО» (файл не копируется: агент скачает его из хранилища)">📁 Из хранилища…</button>
 <div class="gact"><span class="mut">Действие для кнопки «🖥 Компьютеры…» в списке ниже:</span><span class="seg" id="gAct" role="group" aria-label="Действие с программами"><button type="button" data-a="auto" class="on" title="Где программа уже стоит — обновить, где нет — установить">Установить / обновить</button><button type="button" data-a="uninstall">Удалить с ПК</button></span></div></div>
-<label style="grid-column:1/-1"><span id="pSrcT">Источник</span><textarea id="pSrc" rows="2"></textarea></label>
+<label style="grid-column:1/-1" id="pSrcL"><span id="pSrcT">Источник</span><textarea id="pSrc" rows="2"></textarea></label>
+<div id="pPlug" style="grid-column:1/-1" hidden></div>
 
-<div class="pargs"><label>Параметры установки<input type="text" id="pArgs"></label><div class="achips" id="pArgsC"></div><div class="mut" id="pArgsI"></div></div>
+<div class="pargs" id="pArgsW"><label>Параметры установки<input type="text" id="pArgs"></label><div class="achips" id="pArgsC"></div><div class="mut" id="pArgsI"></div></div>
 <label id="pCfgL" style="grid-column:1/-1">Ответы установщику пакета (debconf-set-selections, только apt)<textarea id="pCfg" rows="2" placeholder="tzdata tzdata/Areas select Europe"></textarea></label>
-<label style="grid-column:1/-1">Скрипт после установки (настройки, конфиги) — выполняется после успешной установки и обновления<textarea id="pPost" rows="3"></textarea></label>
-<label>Удаление<select id="pUk"><option value="">автоматически</option><option value="cmd">своя команда</option><option value="script">скрипт</option></select></label>
-<label><span id="pUaT">Доп. параметры удаления</span><input type="text" id="pUa"></label>
+<label style="grid-column:1/-1" id="pPostL">Скрипт после установки (настройки, конфиги) — выполняется после успешной установки и обновления<textarea id="pPost" rows="3"></textarea></label>
+<label id="pUkL">Удаление<select id="pUk"><option value="">автоматически</option><option value="cmd">своя команда</option><option value="script">скрипт</option></select></label>
+<label id="pUaL"><span id="pUaT">Доп. параметры удаления</span><input type="text" id="pUa"></label>
 <label>Имя в «Установленное ПО» (для удаления)<input type="text" id="pDet" placeholder="как в списке программ ПК"></label>
 <label>Заметка<input type="text" id="pNote" maxlength="500"></label>
 <div style="display:flex;gap:8px;align-items:end"><button class="p" id="pSave">Сохранить</button><button type="button" id="pClear">Очистить</button></div>

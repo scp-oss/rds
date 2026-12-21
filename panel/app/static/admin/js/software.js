@@ -8,7 +8,12 @@ const SRCT={msi:'Ссылка на MSI (или перетащите файл в 
 const ARGP={msi:'к «/qn /norestart», например INSTALLDIR="C:\\\\App"',exe:'например /S, /quiet /norestart, /VERYSILENT',winget:'доп. параметры winget',pkg:'доп. параметры менеджера пакетов',ps1:'',script:'аргументы скрипта',macpkg:''};
 const devPlat=o=>{o=String(o||'').toLowerCase();return /windows/.test(o)?'windows':/^mac|macos/.test(o)?'mac':o?'linux':''};
 let PKGS=[],JOBS=[];
-function pKinds(sel){const pl=$('#pPlat').value;$('#pKind').innerHTML=KINDS[pl].map(([k,t])=>`<option value="${k}">${t}</option>`).join('');if(sel)$('#pKind').value=sel;pForm()}
+// действия плагинов с catalog:true — отдельные «типы установки» (Microsoft Office [плагин])
+const plugKinds=pl=>(typeof PLUG!='undefined'?PLUG:[]).flatMap(p=>p.actions.filter(a=>a.catalog&&a.platforms.includes(pl)).map(a=>['plugin:'+p.id+'/'+a.id,p.title+' [плагин]']));
+function pKinds(sel){const pl=$('#pPlat').value;$('#pKind').innerHTML=[...KINDS[pl],...plugKinds(pl)].map(([k,t])=>`<option value="${k}">${t}</option>`).join('');if(sel)$('#pKind').value=sel;pForm()}
+const plugAct=k=>{const m=/^plugin:([^/]+)\/(.+)$/.exec(k||'');if(!m||typeof PLUG=='undefined')return null;const p=PLUG.find(x=>x.id==m[1]),a=p&&p.actions.find(x=>x.id==m[2]);return a?{p,a}:null};
+let PPVALS=null;   // сохранённые параметры плагина при «Изменить»
+const softOn=()=>typeof PLUG!='undefined'&&PLUG.some(p=>p.id=='finder');
 const ARGQ={exe:[['nsis','NSIS','/S'],['inno','Inno Setup','/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'],['is','InstallShield','/s /v"/qn"'],['wix','WiX / MSI-обёртка','/quiet /norestart'],['sq','Squirrel / Electron','--silent'],['ai','Advanced Installer','/exenoui /qn ADDLOCAL=ALL']],
  msi:[['all','для всех пользователей','ALLUSERS=1'],['nr','без перезагрузки','REBOOT=ReallySuppress'],['dir','папка установки','INSTALLDIR="C:\\Program Files\\App"']]};
 let PDET='';
@@ -28,7 +33,12 @@ async function pDetect(f){PDET='';$('#pArgsI').textContent='';if(!/\.exe$/i.test
  else{const found=['/VERYSILENT','/SILENT','--silent','/silent','/quiet','/qn','--quiet','/norestart'].filter(w=>txt.includes(w));
   $('#pArgsI').textContent=found.length?'Тип установщика не узнан. В файле встречаются ключи: '+found.join(' ')+' (часто это и есть тихая установка; проверьте на одном ПК)':'Тип установщика не узнан, ключей тихой установки в файле не видно — уточните у производителя'}
  pArgsChips()}
-function pForm(){const k=$('#pKind').value,file=['msi','exe','macpkg'].includes(k);$('#pSrcT').textContent=SRCT[k]||'Источник';$('#pSrc').rows=['ps1','script'].includes(k)?6:2;
+function pForm(){const k=$('#pKind').value,file=['msi','exe','macpkg'].includes(k),pa=plugAct(k),pl=!!pa||k.startsWith('plugin:');
+ ['pSrcL','pArgsW','pPostL','pUkL','pUaL','pFileL','pCfgL'].forEach(i=>{const el=$('#'+i);if(el)el.style.display=pl?'none':''});
+ $('#pSoftB').hidden=pl||!file||!softOn();
+ const box=$('#pPlug');box.hidden=!pl;
+ if(pl){box.innerHTML=pa?`<div class="mut" style="margin:0 0 8px">Настройка «${esc(pa.p.title)}»: эти параметры сохранятся в программе каталога и будут применяться при каждой установке. Удаление с ПК — действием плагина${pa.a.uninstall?'':' (у этого действия его нет)'}.</div>${ppHtml(pa.a.params,PPVALS)}`:'<div class="mut">Плагин выключен — включите его в Настройки → Плагины</div>';
+  if(pa&&!$('#pName').value.trim()){$('#pName').value=pa.p.title}if(pa&&!$('#pDet').value.trim()&&pa.p.id=='office')$('#pDet').value='Microsoft Office';return}$('#pSrcT').textContent=SRCT[k]||'Источник';$('#pSrc').rows=['ps1','script'].includes(k)?6:2;
  $('#pFileL').style.display=$('#pPlat').value!='linux'?'':'none';$('#pCfgL').style.display=k=='pkg'?'':'none';$('#pArgs').placeholder=ARGP[k]||'';pArgsChips();
  const uk=$('#pUk').value;$('#pUaT').textContent=uk=='cmd'?'Команда удаления':uk=='script'?'Скрипт удаления':'Доп. параметры удаления';}
 $('#pPlat').onchange=()=>pKinds();
@@ -91,7 +101,7 @@ $('#pFile').onchange=()=>{const f=$('#pFile').files[0];if(!f)return;const ext=(f
  z.addEventListener('drop',e=>{e.preventDefault();z.classList.remove('over');const f=e.dataTransfer.files;if(!f||!f.length)return;const dt=new DataTransfer();dt.items.add(f[0]);$('#pFile').files=dt.files;$('#pFile').dispatchEvent(new Event('change'))});
  // файл, брошенный мимо области, не открывается вместо панели
  ['dragover','drop'].forEach(v=>document.addEventListener(v,e=>{if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')&&!e.target.closest('#pFileL'))e.preventDefault()}))}$('#pKind').onchange=pForm;$('#pUk').onchange=pForm;
-$('#pClear').onclick=()=>{$('#pf').reset();pAutoName='';pAutoDet='';PDET='';$('#pArgsI').textContent='';$('#pId').value='';$('#pFileI').textContent='';$('#pPlat').value=SWOS;pKinds()};
+$('#pClear').onclick=()=>{$('#pf').reset();PPVALS=null;pAutoName='';pAutoDet='';PDET='';$('#pArgsI').textContent='';$('#pId').value='';$('#pFileI').textContent='';$('#pPlat').value=SWOS;pKinds()};
 function upload(id,file){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST','/admin/api/pkgs/'+id+'/file');x.setRequestHeader('X-RDS','1');
  x.setRequestHeader('X-Filename',encodeURIComponent(file.name));x.setRequestHeader('Content-Type','application/octet-stream');
  x.upload.onprogress=e=>{if(e.lengthComputable)$('#pFileI').textContent='загрузка '+Math.round(e.loaded*100/e.total)+'%'};
@@ -99,14 +109,16 @@ function upload(id,file){return new Promise((res,rej)=>{const x=new XMLHttpReque
 $('#pf').onsubmit=async e=>{e.preventDefault();
  if($('#pKind').value=='exe'&&!$('#pArgs').value.trim()&&!confirm('Параметры установки EXE не заданы. Установщик запускается от имени системы, его окно никто не увидит — без ключей тихой установки (/S, /quiet, /VERYSILENT…) он будет ждать и через 30 мин будет остановлен. Сохранить так?'))return;
  if(!['msi','exe','macpkg'].includes($('#pKind').value)&&$('#pFile').files[0]){$('#pFile').value=''}
- const body={id:+$('#pId').value||0,name:$('#pName').value.trim(),platform:$('#pPlat').value,kind:$('#pKind').value,source:$('#pSrc').value,
- install_args:$('#pArgs').value,config:$('#pCfg').value,post_script:$('#pPost').value,uninstall_kind:$('#pUk').value,uninstall_args:$('#pUa').value,detect_name:$('#pDet').value,note:$('#pNote').value};
+ const pk=$('#pKind').value,pa=plugAct(pk);let pv=null;if(pk.startsWith('plugin:')){if(!pa){toast('Плагин выключен');return}const [v,bad]=ppRead($('#pPlug'));if(bad){toast('Выберите: '+bad);return}pv=v}
+ const body={id:+$('#pId').value||0,name:$('#pName').value.trim(),platform:$('#pPlat').value,kind:pv?'plugin':pk,source:pv?pk.slice(7):$('#pSrc').value,
+ install_args:pv?JSON.stringify(pv):$('#pArgs').value,config:$('#pCfg').value,post_script:$('#pPost').value,uninstall_kind:$('#pUk').value,uninstall_args:$('#pUa').value,detect_name:$('#pDet').value,note:$('#pNote').value};
  const r=await fetch('/admin/api/pkgs',{method:'POST',headers:H,body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){toast(d.detail||('Ошибка '+r.status));return}
  const f=$('#pFile').files[0];if(f){try{const u=await upload(d.id,f);toast('Сохранено, файл '+u.file_name+' загружен')}catch(err){toast('Программа сохранена, но файл не загрузился: '+err.message)}}else toast('Сохранено');
  $('#pClear').click();swTab()};
 const fsz=n=>n>=1073741824?(n/1073741824).toFixed(1)+' ГБ':n>=1048576?(n/1048576).toFixed(1)+' МБ':Math.round(n/1024)+' КБ';
 async function swTab(){const d=await api('/admin/api/pkgs');PKGS=d.pkgs;if(!$('#swInv').hidden)invLoad();
- $('#pb').innerHTML=PKGS.filter(p=>p.platform==SWOS).map(p=>{const kn=(KINDS[p.platform]||[]).find(k=>k[0]==p.kind);const src=p.file_name?`📦 ${esc(p.file_name)} <span class="mut">${fsz(p.file_size)}</span>`:(['ps1','script'].includes(p.kind)?'<span class="mut">скрипт</span>':esc((p.source||'').slice(0,80)));
+ $('#pb').innerHTML=PKGS.filter(p=>p.platform==SWOS).map(p=>{const kn=p.kind=='plugin'?[0,(plugAct('plugin:'+p.source)||{p:{title:'плагин'}}).p.title+' [плагин]']:(KINDS[p.platform]||[]).find(k=>k[0]==p.kind);const pa=p.kind=='plugin'?plugAct('plugin:'+p.source):null;let pvs={};try{pvs=p.kind=='plugin'?JSON.parse(p.install_args||'{}'):{}}catch(_){}
+  const src=p.kind=='plugin'?`🧩 <span class="chip">плагин</span> ${pa?esc(pa.a.params.map(x=>{const v=[].concat(pvs[x.id]||[]).map(i=>(x.items.find(y=>y.id==i)||{}).title||i);return v.length?x.title+': '+v.join(', '):''}).filter(Boolean).join(' · ')):'<span class="mut">плагин выключен</span>'}`:p.file_name?`📦 ${esc(p.file_name)} <span class="mut">${fsz(p.file_size)}</span>`:String(p.source||'').startsWith('soft:')?`📁 ${esc(p.source.slice(5))} <span class="mut">хранилище</span>`:(['ps1','script'].includes(p.kind)?'<span class="mut">скрипт</span>':esc((p.source||'').slice(0,80)));
   return `<tr><td><b>${esc(p.name)}</b>${p.note?`<div class="mut">${esc(p.note)}</div>`:''}</td><td>${PLAT[p.platform]||p.platform}</td><td>${kn?esc(kn[1]):esc(p.kind)}</td><td style="word-break:break-all">${src||'<span class="mut">—</span>'}</td>
   <td><div class="acts"><button class="${GACT=='uninstall'?'d':'p'}" data-pa="deploy" data-p="${p.id}" title="${GACT=='uninstall'?'Удалить с выбранных компьютеров':'Установить / обновить на выбранных компьютерах'}">🖥 Компьютеры…</button><button data-pa="edit" data-p="${p.id}">Изменить</button><button class="d" data-pa="del" data-p="${p.id}" title="Убрать из каталога">✕</button></div></td></tr>`}).join('')||'<tr><td colspan="5" class="mut">Для '+PLAT[SWOS]+' в каталоге пока нет программ — добавьте формой выше</td></tr>';
  jobsLoad()}
@@ -124,7 +136,7 @@ document.querySelectorAll('#swTabs button').forEach(b=>b.onclick=()=>{try{localS
  $('#swInv').hidden=b.dataset.st!='inv';$('#swCat').hidden=b.dataset.st!='cat';$('#swJobs').hidden=b.dataset.st!='jobs';if(b.dataset.st=='inv')invLoad();if(b.dataset.st=='jobs')jobsLoad()});
 let INV=null,INVQ='',INVP=SWOS,INVOPEN=new Set();
 async function invLoad(){try{INV=await api('/admin/api/software')}catch(e){return}invRender()}
-function invMatch(it){const n=it.n.toLowerCase();return (PKGS||[]).find(p=>{const d=((p.detect_name||p.name)||'').toLowerCase().trim();return p.platform==it.plat&&d&&n.startsWith(d)})}
+function invMatch(it){const n=it.n.toLowerCase();return (PKGS||[]).find(p=>{const d=((p.detect_name||p.name)||'').toLowerCase().trim();return p.kind!='plugin'&&p.platform==it.plat&&d&&n.startsWith(d)})}
 function invRender(){if(!INV)return;const q=INVQ.toLowerCase(),nd=INV.no_data||[];
  $('#invMiss').hidden=!nd.length;
  if(nd.length)$('#invMiss').innerHTML=`<b>Нет данных о ПО: ${nd.length} ПК</b> (${nd.slice(0,15).map(d=>esc(d.hostname||d.id)).join(', ')}${nd.length>15?' …':''}) — старый агент или данные ещё не собраны. Один раз выполните на таком ПК от администратора: Windows — <code style="user-select:all">${esc(INV.cmd_win)}</code>, Linux / macOS — <code style="user-select:all">${esc(INV.cmd_unix)}</code>`;
@@ -134,7 +146,7 @@ function invRender(){if(!INV)return;const q=INVQ.toLowerCase(),nd=INV.no_data||[
   const vers=vs.map(([v,c])=>esc(v||'—')+(vs.length>1?' <span class="mut">×'+c+'</span>':'')).join(', ');
   return `<tr><td><b>${esc(it.n)}</b>${it.p?`<div class="mut">${esc(it.p)}</div>`:''}</td><td>${PLAT[it.plat]||esc(it.plat||'—')}</td><td class="id" style="font-size:12px;font-weight:500">${vers}</td>
   <td><button data-iv="tog" data-k="${esc(k)}">${it.devices.length} ПК ${open?'▴':'▾'}</button></td>
-  <td><div class="acts">${pk?`<button data-iv="upgrade" data-k="${esc(k)}" title="Обновить из каталога: ${esc(pk.name)}">Обновить…</button>`:''}<button class="d" data-iv="uninstall" data-k="${esc(k)}">Удалить…</button></div></td></tr>`+
+  <td><div class="acts">${(()=>{const pi=typeof plugInv=='function'?plugInv(it.n):null;return pi?`<span class="chip" title="Удаление — действием плагина «${esc(pi.p.title)}»">плагин</span><button class="d" data-plug="${esc(pi.p.id)}/${esc(pi.a.id)}" data-ids="${esc(it.devices.map(d=>d.id).join(','))}">Удалить…</button>`:(pk?`<button data-iv="upgrade" data-k="${esc(k)}" title="Обновить из каталога: ${esc(pk.name)}">Обновить…</button>`:'')+`<button class="d" data-iv="uninstall" data-k="${esc(k)}">Удалить…</button>`})()}</div></td></tr>`+
   (open?`<tr><td colspan="5">${it.devices.map(d=>{const x=all.find(y=>y.id==d.id)||{};return `<span style="display:inline-flex;gap:5px;align-items:center;margin:2px 12px 2px 0;font-size:13px"><span class="dot ${x.online?'on':''}"></span>${esc(d.hostname||d.id)} <span class="mut">${esc(d.v||'')}</span></span>`}).join('')}</td></tr>`:'')}).join('')||'<tr><td colspan="5" class="mut">Ничего не найдено</td></tr>'}
 $('#invQ').oninput=()=>{INVQ=$('#invQ').value.trim();invRender()};function swOsMark(){document.querySelectorAll('#swOs button').forEach(x=>x.classList.toggle('on',x.dataset.os==SWOS))}swOsMark();
 document.querySelectorAll('#swOs button').forEach(b=>b.onclick=()=>{SWOS=INVP=b.dataset.os;try{localStorage.setItem('rds_swos',SWOS)}catch(e){}swOsMark();invRender();if(!$('#pId').value){$('#pPlat').value=SWOS;pKinds()}swTab()});
@@ -156,8 +168,8 @@ let GACT='auto';
 $('#gAct').onclick=e=>{const a=e.target.closest('[data-a]');if(!a)return;GACT=a.dataset.a;$('#gAct').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===a));
  document.querySelectorAll('#pb [data-pa=deploy]').forEach(b=>{b.className=GACT=='uninstall'?'d':'p';b.title=GACT=='uninstall'?'Удалить с выбранных компьютеров':'Установить / обновить на выбранных компьютерах'})};
 $('#pb').addEventListener('click',async e=>{const b=e.target.closest('button[data-pa]');if(!b)return;const p=PKGS.find(x=>x.id==b.dataset.p);if(!p)return;
- if(b.dataset.pa=='edit'){$('#pId').value=p.id;$('#pName').value=p.name;$('#pPlat').value=p.platform;pKinds(p.kind);$('#pSrc').value=p.source||'';$('#pArgs').value=p.install_args||'';$('#pCfg').value=p.config||'';$('#pPost').value=p.post_script||'';
-  $('#pUk').value=p.uninstall_kind||'';$('#pUa').value=p.uninstall_args||'';$('#pDet').value=p.detect_name||'';pAutoDet='';$('#pNote').value=p.note||'';$('#pFileI').textContent=p.file_name?'сейчас: '+p.file_name+' — выберите файл, чтобы заменить':'';pForm();$('#pName').focus();return}
+ if(b.dataset.pa=='edit'){$('#pId').value=p.id;$('#pName').value=p.name;$('#pPlat').value=p.platform;$('#pDet').value=p.detect_name||'';if(p.kind=='plugin'){try{PPVALS=JSON.parse(p.install_args||'{}')}catch(_){PPVALS={}}}else PPVALS=null;pKinds(p.kind=='plugin'?'plugin:'+p.source:p.kind);$('#pSrc').value=p.source||'';$('#pArgs').value=p.install_args||'';$('#pCfg').value=p.config||'';$('#pPost').value=p.post_script||'';
+  $('#pUk').value=p.uninstall_kind||'';$('#pUa').value=p.uninstall_args||'';$('#pDet').value=p.detect_name||'';pAutoDet='';$('#pNote').value=p.note||'';$('#pFileI').textContent=p.file_name?'сейчас: '+p.file_name+' — выберите файл, чтобы заменить':(String(p.source||'').startsWith('soft:')?'из хранилища: '+p.source.slice(5):'');pForm();$('#pName').focus();return}
  if(b.dataset.pa=='del'){if(!confirm('Убрать «'+p.name+'» из каталога? Задания в очереди будут отменены; на компьютерах программа останется.'))return;await api('/admin/api/pkgs/'+p.id,{method:'DELETE',headers:H});toast('Удалено из каталога');swTab();return}
  openDeploy({pkg:p,action:b.dataset.pa=='deploy'?GACT:b.dataset.pa})});
 // выбор компьютеров → подтверждение → задания
@@ -200,4 +212,18 @@ $('#hwm').addEventListener('click',async e=>{const d=e.target.closest('[data-swd
  if(e.target.id=='hwRefresh'){const id=e.target.dataset.id,x=all.find(y=>y.id==id)||{};if(!confirm('Обновить данные '+(x.hostname||id)+'? Агент соберёт их в течение минуты.'))return;
   const r=await fetch('/admin/api/devices/'+encodeURIComponent(id)+'/refresh',{method:'POST',headers:H});const j=await r.json().catch(()=>({}));
   toast(r.ok?(j.agent_ok?'Запрошено — данные обновятся в течение минуты':'Запрошено, но агент давно не отвечал — данные придут, когда он выйдет на связь'):(j.detail||'Ошибка '+r.status))}});
+// «📁 Из хранилища…»: установщик, уже лежащий в «Хранилище ПО» (плагин «Просмотр хранилища»)
+let SPK='';
+async function softPick(path){SPK=path||'';let d;try{d=await api('/admin/api/soft?path='+encodeURIComponent(SPK))}catch(e){toast('Хранилище недоступно');return}
+ const ext={msi:/\.msi$/i,exe:/\.exe$/i,macpkg:/\.pkg$/i},k=$('#pKind').value,any=/\.(msi|exe|pkg)$/i,up=SPK.includes('/')?SPK.slice(0,SPK.lastIndexOf('/')):'';
+ $('#dpc').innerHTML=`<h3>Установщик из хранилища</h3><p class="sub">Папка: /${esc(SPK)} · подходят .msi, .exe, .pkg (сейчас выбран тип ${esc(k)})</p>
+ <div class="dl" style="max-height:55vh">${SPK?`<label data-sd="${esc(up)}" style="cursor:pointer">⬆ ..</label>`:''}${d.items.map(x=>{const p=(SPK?SPK+'/':'')+x.name;return x.dir?`<label data-sd="${esc(p)}" style="cursor:pointer">📁 ${esc(x.name)}${x.count!=null?` <span class="mut">${x.count}</span>`:''}</label>`:any.test(x.name)?`<label data-sf="${esc(p)}" style="cursor:pointer">📦 ${esc(x.name)} <span class="mut">${x.size!=null?fsz(x.size):''}${x.pkg?' · каталог: '+esc(x.pkg):''}</span></label>`:''}).join('')||'<div class="mut" style="padding:10px">Пусто</div>'}</div>
+ <div class="row"><button id="dpNo">Отмена</button></div>`;$('#dpm').classList.add('on')}
+$('#pSoftB').onclick=()=>softPick(SPK);
+$('#dpc').addEventListener('click',e=>{const dd=e.target.closest('[data-sd]');if(dd){softPick(dd.dataset.sd);return}const f=e.target.closest('[data-sf]');if(!f)return;
+ const p=f.dataset.sf,fn=p.split('/').pop(),ext=(fn.match(/\.([^.]+)$/)||['',''])[1].toLowerCase(),m={msi:['windows','msi'],exe:['windows','exe'],pkg:['mac','macpkg']}[ext];
+ if(m){if($('#pPlat').value!=m[0])$('#pPlat').value=m[0];pKinds(m[1])}
+ $('#pSrc').value='soft:'+p;$('#pFile').value='';$('#pFileI').textContent='из хранилища: '+p;
+ const nm=$('#pName');if(!nm.value.trim()||nm.value==pAutoName){pAutoName=pNameFrom(fn);nm.value=pAutoName}
+ $('#dpm').classList.remove('on')});
 pKinds();

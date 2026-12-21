@@ -48,12 +48,21 @@ $('#plb').addEventListener('click',async e=>{const b=e.target.closest('button[da
  const d=await r.json().catch(()=>({}));if(!r.ok){toast(typeof d.detail=='string'?d.detail:'Ошибка '+r.status);return}
  toast({on:'Плагин включён',off:'Плагин выключен',del:'Плагин удалён'}[a]);plTab();plugLoad()});
 // ---- плагины-действия (/admin/api/plugins; своё право у каждого)
+// параметры действия: один вариант (кнопки) или несколько (галочки); vals — сохранённые значения (каталог ПО)
+function ppHtml(params,vals){vals=vals||{};return (params||[]).map(x=>{const sv=vals[x.id],has=sv!=null&&sv!=='',sel=new Set((Array.isArray(sv)?sv:String(sv||'').split(',')).filter(Boolean));
+ return `<fieldset class="ppar" data-p="${esc(x.id)}" data-t="${x.type=='multi'?'m':'o'}" style="border:1px solid var(--line);border-radius:10px;margin:0 0 10px;padding:8px 12px"><legend style="padding:0 6px;font-weight:500">${esc(x.title)}</legend>
+  ${x.hint?`<div class="mut" style="font-size:12px;margin:0 0 6px">${esc(x.hint)}</div>`:''}<div style="display:flex;flex-wrap:wrap;gap:6px 16px">${x.items.map((v,k)=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="${x.type=='multi'?'checkbox':'radio'}" name="pp_${esc(x.id)}" value="${esc(v.id)}" ${(has?sel.has(String(v.id)):(x.type=='multi'?v.on:(v.on||(!x.items.some(y=>y.on)&&k==0))))?'checked':''}>${esc(v.title||v.id)}</label>`).join('')}</div></fieldset>`}).join('')}
+function ppRead(root){const params={};let bad='';root.querySelectorAll('.ppar').forEach(f=>{const v=[...f.querySelectorAll('input:checked')].map(i=>i.value);if(!v.length)bad=f.querySelector('legend').textContent;params[f.dataset.p]=f.dataset.t=='m'?v:(v[0]||'')});return [params,bad]}
+// плагин узнаёт свою программу в «Установленное ПО» (inventory.match) → метка «плагин» и удаление его действием
+function plugInv(name){for(const p of PLUG){const iv=p.inventory;if(!iv)continue;let ok=false;try{ok=new RegExp(iv.match).test(name)}catch(_){}if(ok){const a=p.actions.find(x=>x.id==iv.action);if(a)return {p,a}}}return null}
 let PLUG=[];const PLUI=new Set();async function plugLoad(){try{PLUG=(await api('/admin/api/plugins')).plugins||[]}catch(_){PLUG=[]}
  PLUG.filter(p=>p.ui&&!PLUI.has(p.id)).forEach(p=>{PLUI.add(p.id);const sc=document.createElement('script');sc.src='/admin/api/plugins/'+encodeURIComponent(p.id)+'/ui.js';document.body.appendChild(sc)});   // плагины интерфейса: свой код в админке
+ if(typeof pKinds=='function'&&!$('#pId').value)pKinds($('#pKind').value);if(typeof invRender=='function')invRender();
  $('#bulkPlug').innerHTML=PLUG.flatMap(p=>p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" title="${esc(p.title)}: ${esc(a.title)} на выбранных ПК">${esc(a.title)}</button>`)).join('')}
 function plugActs(field,id){const p=PLUG.find(x=>x.field==field);if(!p)return'';return `<span class="plugacts">${p.actions.map(a=>`<button class="${a.danger?'d':''}" data-plug="${esc(p.id)}/${esc(a.id)}" data-id="${esc(id)}">${esc(a.title)}</button>`).join('')}</span>`}
 document.addEventListener('click',async e=>{const b=e.target.closest('button[data-plug]');if(!b)return;const [pid,aid]=b.dataset.plug.split('/'),p=PLUG.find(x=>x.id==pid),a=p&&p.actions.find(x=>x.id==aid);if(!a)return;
- const ids=b.dataset.id?[b.dataset.id]:[...SEL];if(!ids.length){toast('Выберите компьютеры');return}
+ const ids=b.dataset.ids?b.dataset.ids.split(','):b.dataset.id?[b.dataset.id]:[...SEL];if(!ids.length){toast('Выберите компьютеры');return}
+ if(b.closest('#hwm'))$('#hwm').classList.remove('on');
  const names=ids.map(i=>{const x=all.find(y=>y.id==i)||{};return x.hostname||i}).slice(0,10).join(', ')+(ids.length>10?' …':'');
  const run=async params=>{const r=await fetch('/admin/api/plugins/'+pid+'/'+aid,{method:'POST',headers:H,body:JSON.stringify({ids,params})});const d=await r.json().catch(()=>({}));
   if(!r.ok){toast(typeof d.detail=='string'?d.detail:(d.detail&&d.detail.msg)||'Ошибка '+r.status);return false}
@@ -61,11 +70,9 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button[dat
  if(!(a.params||[]).length){if(!confirm((a.confirm||a.title+'?')+'\n\nКомпьютеры ('+ids.length+'): '+names))return;run({});return}
  // параметры действия: один вариант (кнопки) или несколько (галочки)
  $('#dpc').innerHTML=`<h3>${esc(p.title)}: ${esc(a.title)}</h3><p class="sub">${esc(a.confirm||'')}${a.confirm?'<br>':''}Компьютеры (${ids.length}): ${esc(names)}</p>
- ${a.params.map(x=>`<fieldset class="ppar" data-p="${esc(x.id)}" data-t="${x.type=='multi'?'m':'o'}" style="border:1px solid var(--line);border-radius:10px;margin:0 0 10px;padding:8px 12px"><legend style="padding:0 6px;font-weight:500">${esc(x.title)}</legend>
-  ${x.hint?`<div class="mut" style="font-size:12px;margin:0 0 6px">${esc(x.hint)}</div>`:''}<div style="display:flex;flex-wrap:wrap;gap:6px 16px">${x.items.map((v,k)=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="${x.type=='multi'?'checkbox':'radio'}" name="pp_${esc(x.id)}" value="${esc(v.id)}" ${(x.type=='multi'?v.on:(v.on||(!x.items.some(y=>y.on)&&k==0)))?'checked':''}>${esc(v.title||v.id)}</label>`).join('')}</div></fieldset>`).join('')}
+ ${ppHtml(a.params)}
  <div class="row"><button id="dpNo">Отмена</button><button class="${a.danger?'d':'p'}" id="ppGo" type="button">Запустить</button></div>`;$('#dpm').classList.add('on');
- $('#ppGo').onclick=async ev=>{const params={};let bad='';document.querySelectorAll('#dpc .ppar').forEach(f=>{const v=[...f.querySelectorAll('input:checked')].map(i=>i.value);if(!v.length)bad=f.querySelector('legend').textContent;params[f.dataset.p]=f.dataset.t=='m'?v:(v[0]||'')});
-  if(bad){toast('Выберите: '+bad);return}ev.target.disabled=true;if(await run(params))$('#dpm').classList.remove('on');else ev.target.disabled=false}});
+ $('#ppGo').onclick=async ev=>{const [params,bad]=ppRead($('#dpc'));if(bad){toast('Выберите: '+bad);return}ev.target.disabled=true;if(await run(params))$('#dpm').classList.remove('on');else ev.target.disabled=false}});
 
 // вход через домен (Kerberos): keytab, включение, состояние
 async function krbLoad(){let d;try{d=await api('/admin/api/kerberos')}catch(_){return}const need='HTTP/'+d.host+'@'+d.realm,has=(d.principals||[]).includes(need);
