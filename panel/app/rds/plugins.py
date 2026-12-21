@@ -200,7 +200,9 @@ async def plugin_run(pid: str, aid: str, req: Request):
     vis = {d["id"]: d for d in visible_devices(u) if pd is None or d["id"] in pd}   # право плагина может быть выдано только в группе
     made, skipped = 0, []
     pv = params_values(a, j.get("params") if isinstance(j.get("params"), dict) else {})
-    sub = lambda t: re.sub(r"%RDS_P_([A-Za-z0-9_.-]{1,40})%", lambda m: pv.get(m.group(1), ""), t)
+    from rds.soft import offupd_url
+    ou = offupd_url()
+    sub = lambda t: re.sub(r"%RDS_P_([A-Za-z0-9_.-]{1,40})%", lambda m: pv.get(m.group(1), ""), t).replace("%RDS_OFFUPD%", ou)
     note = "; ".join(f"{x.get('title')}: {pv[x['id']]}" for x in a.get("params") or [])
     with db() as c:
         for i in ids:

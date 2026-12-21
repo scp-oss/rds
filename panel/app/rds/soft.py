@@ -17,7 +17,7 @@ from fastapi import APIRouter
 from rds.config import API_URL, D
 from rds.db import db
 from rds.util import body_json, clip, now
-from rds.security import _ip, admin_log, csrf, stepup
+from rds.security import _ip, admin_log, csrf, sign, stepup
 from rds.panel_auth import need_perm, PERM_KEYS
 
 router = APIRouter()
@@ -360,4 +360,24 @@ def agent_soft(jid: int, secret: str, path: str, req: Request, ls: int = 0):
                 except OSError: pass
         return PlainTextResponse("\n".join(out) + "\n")
     if not full.is_file(): raise HTTPException(404)
+    return FileResponse(full, filename=full.name, media_type="application/octet-stream")
+
+
+# ---- Сервер обновлений Office («Личный сервер — RDS» в плагине office).
+# Click-to-Run на ПК обращается сюда сам, без задания, поэтому адрес постоянный: ключ = подпись сервера.
+# Отдаются только файлы данных Office (…/Office/<версия>/Office/Data/…), остальное хранилище закрыто.
+OFFUPD_RX = re.compile(r"(^|/)Office/[^/]+/Office/Data/")
+
+def offupd_token():
+    return sign("offupd|v1")[:32]
+
+def offupd_url():
+    return f"{API_URL}/api/rds/offupd/{offupd_token()}"
+
+@router.api_route("/api/rds/offupd/{tok}/{path:path}", methods=["GET", "HEAD"])
+def office_updates(tok: str, path: str):
+    import hmac as _h
+    if not _h.compare_digest(tok, offupd_token()): raise HTTPException(404)
+    full, rel = _rel(path)
+    if not OFFUPD_RX.search(rel + ("/" if full.is_dir() else "")) or not full.is_file(): raise HTTPException(404)
     return FileResponse(full, filename=full.name, media_type="application/octet-stream")
