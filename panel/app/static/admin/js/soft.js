@@ -5,7 +5,7 @@ let SF={path:'',items:[],can_up:false,tasks:[]},SFSEL='',SFT=null,SFUP=[];
 const SFX=[];let SFOPEN=null;
 const sfSize=n=>n==null?'':n<1024?n+' Б':n<1048576?(n/1024).toFixed(1)+' КБ':n<1073741824?(n/1048576).toFixed(1)+' МБ':(n/1073741824).toFixed(2)+' ГБ';
 const sfJoin=(a,b)=>a?a+'/'+b:b;
-const sfIco=x=>x.dir?'📁':/\.zip$/i.test(x.name)?'🗜':/\.(exe|msi)$/i.test(x.name)?'⚙':/\.(iso|img)$/i.test(x.name)?'💿':'📄';
+const sfIco=x=>x.virt?'📦':x.dir?'📁':/\.zip$/i.test(x.name)?'🗜':/\.(exe|msi)$/i.test(x.name)?'⚙':/\.(iso|img)$/i.test(x.name)?'💿':'📄';
 async function softTab(){await sfLoad(SF.path)}
 async function sfLoad(p){let d;try{d=await api('/admin/api/soft?path='+encodeURIComponent(p||''))}catch(e){toast(e.message=='404'?'Папки нет':'Нет доступа к хранилищу');if(p)return sfLoad('');return}
  SF=d;SFSEL='';sfDraw();clearTimeout(SFT);if(SF.tasks.some(t=>!t.fin))SFT=setTimeout(()=>{if(!$('#tabSoft').hidden)sfLoad(SF.path)},2000)}
@@ -14,8 +14,10 @@ function sfDraw(){const parts=SF.path?SF.path.split('/'):[];
  $('#sfFree').textContent='Свободно на сервере: '+sfSize(SF.free)+' из '+sfSize(SF.total);
  ['#sfUp','#sfMk'].forEach(s=>$(s).hidden=!SF.can_up);
  const rows=(SF.path?[`<tr data-up="1" class="sfr"><td>⬆</td><td colspan="3"><b>..</b> <span class="mut">на уровень выше</span></td></tr>`]:[]).concat(SF.items.map(x=>
-  `<tr class="sfr${x.name==SFSEL?' sel':''}" data-n="${esc(x.name)}" data-d="${x.dir?1:0}"><td>${sfIco(x)}</td><td>${esc(x.name)}</td><td class="mut" style="white-space:nowrap">${x.dir?'':sfSize(x.size)}</td><td class="mut" style="white-space:nowrap">${new Date(x.mtime*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'})}</td></tr>`));
+  `<tr class="sfr${x.name==SFSEL?' sel':''}" data-n="${esc(x.name)}" data-d="${x.dir?1:0}"><td>${sfIco(x)}</td><td>${esc(x.name)}${x.virt?` <span class="mut">— установщики из каталога «ПО» (${x.count})</span>`:x.pkg?` <span class="mut">— ${esc(x.pkg)}</span>`:''}</td><td class="mut" style="white-space:nowrap">${x.dir?'':sfSize(x.size)}</td><td class="mut" style="white-space:nowrap">${x.mtime?new Date(x.mtime*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''}</td></tr>`));
  $('#sfBody').innerHTML=rows.join('')||'';$('#sfEmpty').hidden=SF.items.length>0;
+ const hint=SF.ro?'Только чтение: установщики каталога. Добавить или заменить — в разделе «ПО» → «Каталог».':!SF.path?'WIN, MAC, LINUX — по ОС. Внутри: установщики каталога «ПО» и Packages — для своих дистрибутивов (zip с Office и т. п.).':/^(WIN|MAC|LINUX)\/Packages/.test(SF.path)?'Сюда — дистрибутивы и zip (правой кнопкой — «Распаковать»).':'';
+ $('#sfHint').textContent=hint;$('#sfHint').hidden=!hint;
  $('#sfTasks').innerHTML=SF.tasks.map(t=>`<div class="note" style="margin:0 0 6px">🗜 Распаковка ${esc(t.path)}: ${t.err?'<b style="color:#c62828">ошибка — '+esc(t.err)+'</b>':t.fin?'готово':(t.total?Math.floor(100*t.done/t.total)+'%':'…')}</div>`).join('')+
   SFUP.map(u=>`<div class="note" style="margin:0 0 6px">⬆ ${esc(u.name)}: ${u.err?'<b style="color:#c62828">'+esc(u.err)+'</b>':u.done?'загружен':Math.floor(100*u.have/Math.max(u.total,1))+'% ('+sfSize(u.have)+' из '+sfSize(u.total)+')'}</div>`).join('');
  $('#sfDl').disabled=!SFSEL||(SF.items.find(x=>x.name==SFSEL)||{}).dir}
@@ -33,8 +35,9 @@ function sfMenu(e,x){e.preventDefault();SFSEL=x.name;sfDraw();const m=$('#sfMenu
  if(x.dir)A.push(['📂 Открыть',()=>sfLoad(p)]);else A.push(['⬇ Скачать',()=>sfDownload(x)]);
  SFX.forEach(f=>{try{(f(x,p)||[]).forEach(a=>A.push(a))}catch(er){console.error(er)}});
  if(SF.can_up&&/\.zip$/i.test(x.name))A.push(['🗜 Распаковать',async()=>{if(!confirm('Распаковать «'+x.name+'» в папку «'+x.name.replace(/\.zip$/i,'')+'» рядом?'))return;try{await sfPost('/admin/api/soft/unzip',{path:p});toast('Распаковка началась');sfLoad(SF.path)}catch(er){alert(er.message)}}]);
+ if(x.pkg)A.push(['📦 Открыть в каталоге «ПО»',()=>{document.querySelector('#nav [data-tab="sw"]')?.click();document.querySelector('#swTabs [data-st="cat"]')?.click()}]);
  if(x.dir)A.push(['Σ Размер папки',async()=>{try{const d=await api('/admin/api/soft/size?path='+encodeURIComponent(p));alert(x.name+': '+sfSize(d.size))}catch(_){}}]);
- if(SF.can_up){A.push(['✏ Переименовать',async()=>{const n=(prompt('Новое имя:',x.name)||'').trim();if(!n||n==x.name)return;try{await sfPost('/admin/api/soft/rename',{path:p,name:n});sfLoad(SF.path)}catch(er){alert(er.message)}}]);
+ if(SF.can_up&&!x.fixed){A.push(['✏ Переименовать',async()=>{const n=(prompt('Новое имя:',x.name)||'').trim();if(!n||n==x.name)return;try{await sfPost('/admin/api/soft/rename',{path:p,name:n});sfLoad(SF.path)}catch(er){alert(er.message)}}]);
   A.push(['🗑 Удалить',async()=>{if(!confirm('Удалить «'+x.name+'»'+(x.dir?' со всем содержимым':'')+'?'))return;try{await sfPost('/admin/api/soft/delete',{path:p});toast('Удалено');sfLoad(SF.path)}catch(er){alert(er.message)}},1])}
  m.innerHTML=A.map((a,i)=>`<button type="button" data-i="${i}"${a[2]?' style="color:#c62828"':''}>${a[0]}</button>`).join('');m.hidden=false;
  const w=m.offsetWidth,h=m.offsetHeight;m.style.left=Math.min(e.clientX,innerWidth-w-8)+'px';m.style.top=Math.min(e.clientY,innerHeight-h-8)+'px';

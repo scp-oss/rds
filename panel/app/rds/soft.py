@@ -31,11 +31,51 @@ PERM_KEYS["soft"] = "Хранилище ПО: просмотр и скачива
 PERM_KEYS["soft_up"] = "Хранилище ПО: загрузка, папки, распаковка, удаление"
 NAME_RX = re.compile(r'^[^\\/:*?"<>|\x00-\x1f]{1,200}$')
 
+# Схема хранилища (1.0.22): в корне папки ОС; в каждой — «Packages» (свои дистрибутивы, zip с Office и т. п.)
+# и папка установщиков из каталога «ПО» — виртуальная, только чтение: файлы берутся из каталога (D/pkgs), меняются в разделе «ПО».
+OS_DIRS = {"WIN": ("windows", "EXE-MSI"), "MAC": ("mac", "PKG-DMG"), "LINUX": ("linux", "DEB-RPM")}
+PKG_SUB = "Packages"
+PKG_DIR = D / "pkgs"
+VIRT = {f"{k}/{v[1]}": v[0] for k, v in OS_DIRS.items()}   # путь → платформа каталога
+FIXED = set(OS_DIRS) | {f"{k}/{PKG_SUB}" for k in OS_DIRS} | set(VIRT)   # нельзя удалить или переименовать
+for _k in OS_DIRS: (SOFT / _k / PKG_SUB).mkdir(parents=True, exist_ok=True)
+RO_MSG = "Это установщики из каталога «ПО» — добавляются и удаляются в разделе «ПО» → «Каталог»"
+
+def _catalog(plat):
+    """Файлы установщиков каталога для платформы: {имя в хранилище: строка пакета}."""
+    with db() as c:
+        rows = c.execute("select id, name, file, file_name, file_size, updated_at from sw_packages where platform=? and file<>'' order by id", (plat,)).fetchall()   # при одинаковых именах «чистое» — у старшего пакета
+    out = {}
+    for r in rows:
+        n = (r["file_name"] or r["file"]).replace("/", "_")
+        if not NAME_RX.match(n) or n.startswith("."): n = r["file"]
+        if n in out: b, e = os.path.splitext(n); n = f"{b} ({r['id']}){e}"
+        out[n] = r
+    return dict(sorted(out.items(), key=lambda kv: kv[0].lower()))
+
+def _virt(rel):
+    """(платформа, имя файла) для пути в виртуальной папке каталога, иначе None."""
+    for v, plat in VIRT.items():
+        if rel == v: return plat, ""
+        if rel.startswith(v + "/"): return plat, rel[len(v) + 1:]
+    return None
+
+def _rw(rel, fixed=False):
+    """Запись: в папках каталога нельзя; fixed — ещё и сами папки схемы (WIN, WIN/Packages…) не трогать."""
+    if _virt(rel): raise HTTPException(400, RO_MSG)
+    if fixed and rel in FIXED: raise HTTPException(400, "Это папка схемы хранилища — её нельзя удалить или переименовать")
+
 def _rel(p):
-    """Путь из запроса → (абсолютный путь внутри хранилища, нормализованный относительный). Выход за пределы — 400."""
+    """Путь из запроса → (абсолютный путь внутри хранилища, нормализованный относительный). Выход за пределы — 400.
+    Файл виртуальной папки каталога → его файл в D/pkgs (для скачивания и просмотра)."""
     p = str(p or "").replace("\\", "/").strip("/")
     parts = [x for x in p.split("/") if x not in ("", ".")]
     if any(x == ".." or not NAME_RX.match(x) or x.startswith(".") for x in parts): raise HTTPException(400, "Недопустимый путь")
+    rel = "/".join(parts); v = _virt(rel)
+    if v:
+        if not v[1]: return SOFT / ".virt-nonexistent", rel
+        r = _catalog(v[0]).get(v[1])
+        return (PKG_DIR / r["file"] if r else SOFT / ".virt-nonexistent"), rel
     full = SOFT.joinpath(*parts) if parts else SOFT
     try: full.resolve().relative_to(SOFT.resolve())
     except ValueError: raise HTTPException(400, "Недопустимый путь")
@@ -63,21 +103,35 @@ _tl = threading.Lock()
 def soft_list(req: Request, path: str = ""):
     u = _view(req)
     full, rel = _rel(path)
-    if not full.is_dir(): raise HTTPException(404, "Папки нет")
-    items = []
-    for e in sorted(full.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-        if e.name.startswith(".") or e.is_symlink(): continue
-        st = e.stat()
-        items.append({"name": e.name, "dir": e.is_dir(), "size": st.st_size if e.is_file() else None, "mtime": int(st.st_mtime)})
+    v = _virt(rel); ro = bool(v)
+    if v:
+        if v[1]: raise HTTPException(404, "Папки нет")
+        items = [{"name": n, "dir": False, "size": r["file_size"], "mtime": int(r["updated_at"] or 0), "pkg": r["name"], "fixed": True}
+                 for n, r in _catalog(v[0]).items()]
+    else:
+        if not full.is_dir(): raise HTTPException(404, "Папки нет")
+        items = []
+        for e in sorted(full.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            if e.name.startswith(".") or e.is_symlink(): continue
+            st = e.stat(); p = f"{rel}/{e.name}".strip("/")
+            if p in VIRT: continue   # настоящая папка с именем виртуальной не показывается
+            items.append({"name": e.name, "dir": e.is_dir(), "size": st.st_size if e.is_file() else None, "mtime": int(st.st_mtime), "fixed": p in FIXED})
+        if rel in OS_DIRS:
+            vn = OS_DIRS[rel][1]; n = len(_catalog(OS_DIRS[rel][0]))
+            items.insert(0, {"name": vn, "dir": True, "size": None, "mtime": 0, "fixed": True, "virt": True, "count": n})
+        if not rel:   # папки ОС — первыми, в порядке схемы
+            order = list(OS_DIRS); items.sort(key=lambda x: (x["name"] not in order, order.index(x["name"]) if x["name"] in order else 0, not x["dir"], x["name"].lower()))
     du = shutil.disk_usage(SOFT)
     from rds.panel_auth import perms as _perms
     can_up = bool(u["is_admin"] or _perms(u).get("soft_up"))
     with _tl: tasks = [dict(v, id=k) for k, v in TASKS.items() if not v.get("fin") or v["fin"] > time.time() - 60]
-    return {"path": rel, "items": items, "free": du.free, "total": du.total, "can_up": can_up, "tasks": tasks}
+    return {"path": rel, "items": items, "free": du.free, "total": du.total, "can_up": can_up and not ro, "ro": ro, "tasks": tasks}
 
 @router.get("/admin/api/soft/size")
 def soft_size(req: Request, path: str = ""):
-    _view(req); full, _ = _rel(path)
+    _view(req); full, rel = _rel(path)
+    v = _virt(rel)
+    if v and not v[1]: return {"size": sum(int(r["file_size"] or 0) for r in _catalog(v[0]).values())}
     if not full.exists(): raise HTTPException(404)
     return {"size": _dir_size(full) if full.is_dir() else full.stat().st_size}
 
@@ -86,14 +140,14 @@ def soft_dl(req: Request, path: str):
     u = _view(req); full, rel = _rel(path)
     if not full.is_file(): raise HTTPException(404, "Файла нет")
     if "range" not in {k.lower() for k in req.headers.keys()}: admin_log(u["username"], _ip(req), "хранилище ПО: скачивание", rel)
-    return FileResponse(full, filename=full.name, media_type="application/octet-stream")
+    return FileResponse(full, filename=rel.rsplit("/", 1)[-1], media_type="application/octet-stream")
 
 @router.post("/admin/api/soft/upload")
 async def soft_upload(req: Request, path: str = "", name: str = "", offset: int = 0, total: int = 0):
     """Загрузка частями (до 32 МБ): тело — байты части; offset — с какого байта; total — размер файла.
     Последняя часть переносит файл в хранилище. Ответ: сколько байт уже принято (для докачки после обрыва)."""
     u = need_perm(req, "soft_up", glob=True); csrf(req)
-    full, rel = _rel(path)
+    full, rel = _rel(path); _rw(rel)
     if not full.is_dir(): raise HTTPException(404, "Папки нет")
     if not NAME_RX.match(name or "") or name.startswith(".") or name in ("..",): raise HTTPException(400, "Недопустимое имя файла")
     if total < 0 or offset < 0 or offset > total: raise HTTPException(400)
@@ -120,9 +174,10 @@ async def soft_upload(req: Request, path: str = "", name: str = "", offset: int 
 async def soft_mkdir(req: Request):
     u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
     full, rel = _rel(j.get("path")); name = str(j.get("name") or "").strip()
+    _rw(rel)
     if not full.is_dir(): raise HTTPException(404)
     if not NAME_RX.match(name) or name.startswith("."): raise HTTPException(400, "Недопустимое имя папки")
-    if (full / name).exists(): raise HTTPException(409, "Уже есть")
+    if (full / name).exists() or f"{rel}/{name}".strip("/") in VIRT: raise HTTPException(409, "Уже есть")
     (full / name).mkdir()
     admin_log(u["username"], _ip(req), "хранилище ПО: новая папка", f"{rel}/{name}".strip("/"))
     return {"ok": True}
@@ -131,10 +186,11 @@ async def soft_mkdir(req: Request):
 async def soft_rename(req: Request):
     u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
     full, rel = _rel(j.get("path")); name = str(j.get("name") or "").strip()
+    _rw(rel, True)
     if not rel or not full.exists(): raise HTTPException(404)
     if not NAME_RX.match(name) or name.startswith("."): raise HTTPException(400, "Недопустимое имя")
     dst = full.parent / name
-    if dst.exists(): raise HTTPException(409, "Уже есть")
+    if dst.exists() or "/".join(rel.split("/")[:-1] + [name]) in VIRT: raise HTTPException(409, "Уже есть")
     full.rename(dst)
     admin_log(u["username"], _ip(req), "хранилище ПО: переименование", f"{rel} → {name}")
     return {"ok": True}
@@ -142,7 +198,7 @@ async def soft_rename(req: Request):
 @router.post("/admin/api/soft/delete")
 async def soft_delete(req: Request):
     u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
-    full, rel = _rel(j.get("path"))
+    full, rel = _rel(j.get("path")); _rw(rel, True)
     if not rel or not full.exists(): raise HTTPException(404)
     stepup(req, "хранилище ПО: удаление")
     shutil.rmtree(full) if full.is_dir() else full.unlink()
@@ -178,7 +234,7 @@ def _unzip(tid, zp, dest):
 async def soft_unzip(req: Request):
     """Распаковать zip в папку с тем же именем рядом (фоном; ход — в списке папки, tasks)."""
     u = need_perm(req, "soft_up", glob=True); csrf(req); j = await body_json(req)
-    full, rel = _rel(j.get("path"))
+    full, rel = _rel(j.get("path")); _rw(rel)
     if not full.is_file() or full.suffix.lower() != ".zip": raise HTTPException(400, "Это не zip")
     if not zipfile.is_zipfile(full): raise HTTPException(400, "Файл не zip или повреждён")
     dest = full.with_suffix("")
@@ -250,7 +306,7 @@ def soft_zip_get(req: Request, path: str, entry: str):
 def soft_peek(req: Request, path: str, entry: str = ""):
     """Начало текстового файла (до 256 КБ) — из хранилища или из zip (entry)."""
     _view(req); full, rel = _rel(path)
-    name = entry or full.name
+    name = entry or rel.rsplit("/", 1)[-1]
     if Path(name).suffix.lower() not in TEXT_EXT: raise HTTPException(400, "Просмотр — только для текстовых файлов")
     if entry:
         with _zip_open(full) as z:
