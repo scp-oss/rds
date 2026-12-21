@@ -7,14 +7,15 @@ const SETDESC={sView:'Столбцы, плотность и порядок ме�
  ad:'Вход через Active Directory / FreeIPA, Kerberos, сопоставления групп',role:'Наборы прав для пользователей, групп и групп AD',sDict:'Локации и телефоны',
  sTime:'Длительность входа, 2FA, задания, копии — в одной таблице',sBk:'Расписание, шифрование, внешние хранилища',sPwr:'Задержки выключения и перезагрузки',sPlug:'Действия-плагины: загрузка, включение, удаление'};
 let SETSEC='';
-let SETSUB='';
+let SETSUB='',SETCRUMB='';
 function setSync(){const on=document.querySelector('.tabs.main button.on'),inS=!!on&&SETBAR.contains(on);$('#setBtn').classList.toggle('on',inS);
  const sec=inS&&on.dataset.tab!='sets'?on.dataset.tab:'',sub=sec&&typeof SUBOPEN!='undefined'?SUBOPEN:'';
- SETSEC=sec;SETSUB=sub;if(!inS)return;
+ SETSEC=sec;SETSUB=sub;
+ if(!inS){if(SETCRUMB){if(!$('#crumb').hidden&&$('#crumbG').textContent===SETCRUMB&&!(typeof SUBOPEN!='undefined'&&SUBOPEN))crumbSet('');SETCRUMB=''}return}   // ушли из настроек в другой раздел — убрать «› раздел настроек» из шапки
  // заголовок — вне #col>main, поэтому правка не будит наблюдателя; меняем только при отличии
  const st=sec?(on.querySelector('span')||on).textContent:'',T=(id,v)=>{if($(id).textContent!==v)$(id).textContent=v};
  if(sub)T('#ttl',st);   // подстраница раздела (например, хранилища копий): «Резервные копии › …»
- else{T('#ttl','Настройки');if(sec){if($('#crumb').hidden||$('#crumbG').textContent!==st)crumbSet(st)}else if(!$('#crumb').hidden||$('#ttlBox').classList.contains('crumbs'))crumbSet('')}}
+ else{T('#ttl','Настройки');if(sec){SETCRUMB=st;if($('#crumb').hidden||$('#crumbG').textContent!==st)crumbSet(st)}else if(!$('#crumb').hidden||$('#ttlBox').classList.contains('crumbs'))crumbSet('')}}
 new MutationObserver(setSync).observe(document.querySelector('#col>main'),{subtree:true,attributes:true,attributeFilter:['class','hidden']});
 function setList(){const ok=b=>b.dataset.tab!='sets'&&getComputedStyle(b).display!='none';
  $('#setList').innerHTML=[...SETBAR.querySelectorAll('button')].filter(ok).map(b=>`<button type="button" class="setli" data-st="${esc(b.dataset.tab)}"><i>${b.querySelector('i')?.textContent||''}</i><span><b>${esc((b.querySelector('span')||b).textContent)}</b><small>${esc(SETDESC[b.dataset.tab]||'')}</small></span><em>›</em></button>`).join('')}
