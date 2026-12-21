@@ -1,4 +1,5 @@
 """RDS-панель: программы: каталог и развёртывание на ПК."""
+import base64
 import hashlib
 import hmac
 import json
@@ -127,12 +128,18 @@ def pkg_file(jid: int, secret: str):
     if not sp.get("file") or not f.is_file(): raise HTTPException(404)
     return FileResponse(f, filename=sp.get("fname") or f.name, media_type="application/octet-stream")
 
+JOB_LOG_DAYS = 3   # лог задания с ПК нужен для разбора ошибки — дольше не храним
+def _log_purge(c): c.execute("update sw_jobs set log=null, log_at=null where log_at is not null and log_at < ?", (now() - JOB_LOG_DAYS * 86400,))
+
 @router.post("/api/rds/jobresult")
 async def rds_jobresult(req: Request):
     j = await body_json(req); i = _client_auth(j)
     try: jid = int(j.get("job") or 0)
     except ValueError: raise HTTPException(400)
     ok = bool(j.get("ok")); msg = clip(j.get("msg"), 600)
+    log = ""
+    try: log = base64.b64decode(str(j.get("log_b64") or "")[:60000]).decode("utf-8", "replace")[-30000:]
+    except Exception: log = ""
     code = str(j.get("code") or "").strip()
     if code == "canceled":   # отменили в панели — агент остановил установщик
         with db() as c:
@@ -151,6 +158,8 @@ async def rds_jobresult(req: Request):
         c.execute("update sw_jobs set status=?, msg=?, finished_at=? where id=? and device_id=? and status='running'",
                   ("ok" if ok else "error", msg, now(), jid, i))
         if not ok: c.execute("update sw_jobs set sw_before=null where id=?", (jid,))
+        if log.strip(): c.execute("update sw_jobs set log=?, log_at=? where id=? and device_id=?", (log, now(), jid, i))
+        _log_purge(c)
         jr = c.execute("select action from sw_jobs where id=? and device_id=?", (jid, i)).fetchone()
         if jr and jr["action"] == "plugin":   # плагин поменял состояние ПК — попросить агента сразу собрать данные
             c.execute("update devices set cmd='hw', cmd_at=? where id=? and coalesce(cmd,'')=''", (str(now()), i))
@@ -293,9 +302,19 @@ def admin_jobs(req: Request, device: str = "", limit: int = 200):
     with db() as c:
         c.execute("update sw_jobs set status='error', msg=?, finished_at=? where " + STALE_SQL, (STALE_MSG, now(), now()))
         names = {r["id"]: r["hostname"] for r in c.execute("select id, hostname from devices")}
-        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at, tmo from sw_jobs"
+        _log_purge(c)
+        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at, tmo, (log is not null) as has_log from sw_jobs"
         rows = c.execute(q + (" where device_id=?" if device else "") + " order by id desc limit ?", ((device, min(limit, 1000)) if device else (min(limit, 1000),))).fetchall()
     return {"now": now(), "jobs": [{**dict(r), "hostname": names.get(r["device_id"], "")} for r in rows if mine is None or r["device_id"] in mine]}
+
+@router.get("/admin/api/jobs/{jid}/log")
+def admin_job_log(jid: int, req: Request):
+    """Вывод задания с ПК (скрипт, установщик Office) — хранится JOB_LOG_DAYS дней."""
+    u = need_perm(req, "deploy"); mine = perm_devices(u, "deploy")
+    with db() as c:
+        _log_purge(c); r = c.execute("select device_id, log, log_at from sw_jobs where id=?", (jid,)).fetchone()
+    if not r or (mine is not None and r["device_id"] not in mine): raise HTTPException(404)
+    return {"log": r["log"] or "", "at": r["log_at"], "days": JOB_LOG_DAYS}
 
 @router.post("/admin/api/jobs/{jid}/cancel")
 def admin_job_cancel(jid: int, req: Request):

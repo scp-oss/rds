@@ -126,7 +126,7 @@ const JST={queued:'в очереди',running:'выполняется…',ok:'г
 let JSKEW=0;
 async function jobsLoad(){const d=await api('/admin/api/jobs?limit=200');JOBS=d.jobs;if(d.now)JSKEW=d.now-Date.now()/1000;const t=x=>x?new Date(x*1000).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
  $('#jb').innerHTML=JOBS.filter(j=>{const x=all.find(y=>y.id==j.device_id);return !x||devPlat(x.os)==SWOS}).map(j=>`<tr><td style="white-space:nowrap">${t(j.created_at)}</td><td>${esc(j.hostname||j.device_id)} <span class="mut">${esc(j.device_id)}</span></td><td>${esc(j.pkg_name)}</td><td>${JACT[j.action]||esc(j.action)}</td>
- <td><span class="jst ${j.status}">${JST[j.status]||esc(j.status)}</span>${j.status=='running'&&j.started_at&&j.tmo?` <span class="jcd mut" data-dl="${j.started_at+j.tmo*60}" title="Если установщик не закончит за ${j.tmo} мин, агент остановит его"></span>`:''}</td><td class="mut" style="max-width:360px;word-break:break-word">${esc(j.msg||'')}</td><td>${j.status=='queued'||j.status=='running'?`<button data-jc="${j.id}" data-run="${j.status=='running'?1:0}">Отменить</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">Заданий для этой ОС ещё не было</td></tr>';jcdTick()}
+ <td><span class="jst ${j.status}">${JST[j.status]||esc(j.status)}</span>${j.status=='running'&&j.started_at&&j.tmo?` <span class="jcd mut" data-dl="${j.started_at+j.tmo*60}" title="Если установщик не закончит за ${j.tmo} мин, агент остановит его"></span>`:''}</td><td class="mut" style="max-width:360px;word-break:break-word">${esc(j.msg||'')}</td><td>${j.has_log?`<button data-jl="${j.id}" title="Вывод задания с компьютера (хранится несколько дней)">Лог</button> `:''}${j.status=='queued'||j.status=='running'?`<button data-jc="${j.id}" data-run="${j.status=='running'?1:0}">Отменить</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">Заданий для этой ОС ещё не было</td></tr>';jcdTick()}
 setInterval(()=>{if(!document.hidden&&!$('#tabSw').hidden)jobsLoad()},5000);
 function jcdTick(){const n=Date.now()/1000+JSKEW;document.querySelectorAll('#jb .jcd').forEach(el=>{const r=Math.round(+el.dataset.dl-n);
  el.textContent=r>0?'· тайм-аут через '+(r>=3600?Math.floor(r/3600)+':'+String(Math.floor(r%3600/60)).padStart(2,'0'):Math.floor(r/60))+':'+String(r%60).padStart(2,'0'):'· тайм-аут истёк, ждём ответ агента'})}
@@ -160,7 +160,13 @@ $('#jClr').onclick=async()=>{
  if(!confirm('Очистить историю заданий для '+PLAT[SWOS]+'?\n\nУдалятся завершённые задания (выполнено, ошибка, отменено). Выполняющиеся и ожидающие останутся. Запись об очистке сохранится в журнале действий.'))return;
  const r=await fetch('/admin/api/jobs/clear',{method:'POST',headers:H,body:JSON.stringify({platform:SWOS})});const d=await r.json().catch(()=>({}));
  toast(r.ok?(d.deleted?'Удалено заданий: '+d.deleted:'Завершённых заданий нет'):(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));jobsLoad()};
-$('#jb').addEventListener('click',async e=>{const b=e.target.closest('button[data-jc]');if(!b)return;const run=b.dataset.run=='1';
+$('#jb').addEventListener('click',async e=>{const l=e.target.closest('button[data-jl]');if(l){let d;try{d=await api('/admin/api/jobs/'+l.dataset.jl+'/log')}catch(_){toast('Лог уже удалён');return}
+  const j=JOBS.find(x=>x.id==l.dataset.jl)||{};
+  $('#dpc').innerHTML=`<h3>Лог задания</h3><p class="sub">${esc(j.hostname||j.device_id||'')} · ${esc(j.pkg_name||'')} · ${esc(j.msg||'')} — хранится ${d.days} дн. после выполнения</p>
+  <pre style="max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--bg2,rgba(127,127,127,.08));padding:10px;border-radius:8px;font-size:12px">${esc(d.log||'пусто')}</pre>
+  <div class="row"><button id="dlCopy">Копировать</button><button id="dpNo">Закрыть</button></div>`;$('#dpm').classList.add('on');
+  $('#dlCopy').onclick=()=>{navigator.clipboard.writeText(d.log||'').then(()=>toast('Скопировано'),()=>toast('Не удалось скопировать'))};return}
+ const b=e.target.closest('button[data-jc]');if(!b)return;const run=b.dataset.run=='1';
  if(!confirm(run?'Отменить выполняющееся задание?\n\nАгент остановит установщик на ПК в течение 30 секунд (старые агенты — только по тайм-ауту). Программа может остаться установленной частично.':'Отменить задание?'))return;
  const r=await fetch('/admin/api/jobs/'+b.dataset.jc+'/cancel',{method:'POST',headers:H});const d=await r.json().catch(()=>({}));
  toast(r.ok?(d.running?'Отменено — агент остановит установщик':'Отменено'):(typeof d.detail=='string'?d.detail:'Ошибка '+r.status));jobsLoad()});

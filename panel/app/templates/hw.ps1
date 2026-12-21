@@ -47,8 +47,9 @@ function Sw-CancelAsked {
     $x = Post ($API + '/api/rds/jobstate') $q; if (-not $x) { $x = Post ($BASE + '/api/rds/jobstate') $q }
     return ($x -and $x -match '"cancel"\s*:\s*true')
 }
-function Sw-Run([string]$exe, [string]$argline) {
-    if ($argline) { $p = Start-Process -FilePath $exe -ArgumentList $argline -PassThru -WindowStyle Hidden }
+function Sw-Run([string]$exe, [string]$argline, [string]$out = '') {
+    if ($out) { $p = Start-Process -FilePath $exe -ArgumentList $argline -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError ($out + '.err') }   # script output -> job log
+    elseif ($argline) { $p = Start-Process -FilePath $exe -ArgumentList $argline -PassThru -WindowStyle Hidden }
     else { $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden }
     $null = $p.Handle   # keep the handle, otherwise ExitCode can come back empty
     $until = (Get-Date).AddMinutes($script:SwMins)
@@ -82,9 +83,15 @@ function Sw-Winget {
     if ($w.Count) { return $w[0].FullName }
     throw 'winget is not installed on this PC'
 }
+function Sw-Log([string]$t) { if ($t) { $script:SwLog += $t.TrimEnd() + "`n" } }   # the job log: sent with the result, the panel keeps it for a few days
 function Sw-Script([string]$text, [string]$jid) {
-    $f = Join-Path $env:TEMP ('rds-job-' + $jid + '.ps1'); [IO.File]::WriteAllText($f, $text, (New-Object Text.UTF8Encoding($true)))
-    try { return (Sw-Run 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File "' + $f + '"')) } finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+    $f = Join-Path $env:TEMP ('rds-job-' + $jid + '.ps1'); $o = $f + '.out'
+    [IO.File]::WriteAllText($f, '[Console]::OutputEncoding = [Text.Encoding]::UTF8' + "`r`n" + $text, (New-Object Text.UTF8Encoding($true)))
+    try { return (Sw-Run 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File "' + $f + '"') $o) }
+    finally {
+        foreach ($x in @($o, ($o + '.err'))) { if (Test-Path -LiteralPath $x) { try { Sw-Log ([IO.File]::ReadAllText($x, [Text.Encoding]::UTF8)) } catch {} } }
+        Remove-Item $f, $o, ($o + '.err') -Force -ErrorAction SilentlyContinue
+    }
 }
 function Sw-UninstallByName([string]$name, [string]$extra) {
     $all = @()
@@ -129,7 +136,7 @@ function Sw-Job([string]$r) {
     function D64([string]$k) { $v = JF ($k + '_b64'); if (-not $v) { return '' }; try { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) } catch { return '' } }
     $jid = JF 'id'; $act = JF 'act'; $kind = JF 'kind'; $sha = JF 'sha'; $fname = JF 'fname'
     $src = D64 'src'; $ia = D64 'args'; $uk = D64 'ukind'; $ua = D64 'uargs'; $nm = D64 'name'; $url = D64 'url'; $post = D64 'post'
-    $ok = $false; $msg = ''; $code = -1; $wgnote = ''; $reinst = ''; $script:SwTimedOut = $false; $script:SwCanceled = $false; $script:SwJid = $jid
+    $ok = $false; $msg = ''; $code = -1; $wgnote = ''; $reinst = ''; $script:SwLog = ''; $script:SwTimedOut = $false; $script:SwCanceled = $false; $script:SwJid = $jid
     $tm = JF 'tmo'; if ($tm -match '^\d{1,3}$' -and [int]$tm -ge 5) { $script:SwMins = [int]$tm }   # the panel's setting
     try {
         $code = 0
@@ -167,9 +174,11 @@ function Sw-Job([string]$r) {
         if ($script:SwTimedOut) { $ok = $false; $code = 'timeout'; $msg = 'installer did not finish in ' + $script:SwMins + ' min' }
         # settings after a successful install / upgrade: the package's post-install PowerShell script
         if ($ok -and $act -ne 'uninstall' -and $post) { $pc = Sw-Script $post ($jid + 'p'); if ($pc -ne 0) { $ok = $false; $code = $pc; $msg = 'post-install script failed' } }
-    } catch { $ok = $false; $msg = [string]$_.Exception.Message }
+    } catch { $ok = $false; $msg = [string]$_.Exception.Message; Sw-Log ('ERROR: ' + $msg) }
     $okj = 'false'; if ($ok) { $okj = 'true' }
-    $res = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $jid) + ',"ok":' + $okj + ',"code":' + (JStr ([string]$code)) + ',"msg":' + (JStr $msg) + ',"mins":' + (JStr ([string]$script:SwMins)) + '}'
+    $lg = [string]$script:SwLog; if ($lg.Length -gt 30000) { $lg = '...' + "`n" + $lg.Substring($lg.Length - 30000) }   # the tail is what matters
+    $lb = ''; if ($lg) { $lb = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($lg)) }
+    $res = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $jid) + ',"ok":' + $okj + ',"code":' + (JStr ([string]$code)) + ',"msg":' + (JStr $msg) + ',"mins":' + (JStr ([string]$script:SwMins)) + ',"log_b64":' + (JStr $lb) + '}'
     $x = Post ($API + '/api/rds/jobresult') $res; if (-not $x) { [void](Post ($BASE + '/api/rds/jobresult') $res) }
 }
 

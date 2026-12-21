@@ -121,7 +121,9 @@ with db() as c:
         created_at bigint, started_at bigint, finished_at bigint)""")
     c.execute("create index if not exists sw_jobs_dev on sw_jobs(device_id, status)")
     c.execute("alter table sw_jobs add column if not exists tmo int")
-    c.execute("alter table sw_jobs add column if not exists sw_before text")   # список ПО до установки — чтобы узнать имя программы
+    c.execute("alter table sw_jobs add column if not exists sw_before text")
+    c.execute("alter table sw_jobs add column if not exists log text")      # вывод задания с ПК (хранится недолго, см. JOB_LOG_DAYS)
+    c.execute("alter table sw_jobs add column if not exists log_at bigint")   # список ПО до установки — чтобы узнать имя программы
     c.execute("alter table sw_packages add column if not exists post_script text default ''")
     c.execute("create index if not exists audit_ts on audit(ts)")
     c.execute("create index if not exists tokens_user on tokens(username)")
