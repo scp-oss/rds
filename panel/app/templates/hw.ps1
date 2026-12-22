@@ -41,9 +41,10 @@ function Say([string]$m, [string]$c = 'Gray') { if (-not $Task) { Write-Host $m 
 # so an installer is stopped (with its child processes) after $SwMins minutes
 # (or right away when the job is canceled in the panel: checked every 30 s while the installer runs)
 $SwMins = 30; $script:SwTimedOut = $false; $script:SwCanceled = $false; $script:SwJid = ''
-function Sw-CancelAsked {
+function Sw-CancelAsked([string]$prog = '') {
     if (-not $script:SwJid) { return $false }
-    $q = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $script:SwJid) + '}'
+    if (-not $prog -and $env:RDS_PROGRESS -and (Test-Path -LiteralPath $env:RDS_PROGRESS)) { try { $prog = ([IO.File]::ReadAllText($env:RDS_PROGRESS, [Text.Encoding]::UTF8)).Trim() } catch {} }   # stage|pct|eta|t0|text from the job script
+    $q = '{' + (Auth) + ',"id":' + (JStr $id) + ',"job":' + (JStr $script:SwJid) + ',"prog":' + (JStr $prog) + '}'
     $x = Post ($API + '/api/rds/jobstate') $q; if (-not $x) { $x = Post ($BASE + '/api/rds/jobstate') $q }
     return ($x -and $x -match '"cancel"\s*:\s*true')
 }
@@ -53,7 +54,7 @@ function Sw-Run([string]$exe, [string]$argline, [string]$out = '') {
     else { $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden }
     $null = $p.Handle   # keep the handle, otherwise ExitCode can come back empty
     $until = (Get-Date).AddMinutes($script:SwMins)
-    while (-not $p.WaitForExit(30000)) {
+    while (-not $p.WaitForExit(10000)) {   # every 10 s: progress to the panel + was the job canceled
         if ((Get-Date) -ge $until) { $script:SwTimedOut = $true }
         elseif (Sw-CancelAsked) { $script:SwCanceled = $true }
         if ($script:SwTimedOut -or $script:SwCanceled) { & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null; return -1 }
@@ -65,11 +66,27 @@ function Sw-Code([int]$code) {   # 0 ok, 3010/1641 ok + reboot needed
     if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) { return @($true, '') }
     return @($false, '')
 }
+function Sw-Download([string]$url, [string]$f) {   # download with progress (stage|pct|eta|t0|text) sent every ~5 s
+    $rq = [Net.WebRequest]::Create($url); $rs = $rq.GetResponse(); $tot = [int64]$rs.ContentLength
+    $in = $rs.GetResponseStream(); $out = [IO.File]::Create($f); $buf = New-Object byte[] 1048576; $done = [int64]0
+    $t0 = Get-Date; $last = $t0; $u0 = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    try {
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $n); $done += $n
+            if (((Get-Date) - $last).TotalSeconds -ge 5) {
+                $last = Get-Date; $sec = ($last - $t0).TotalSeconds; $pct = -1; $eta = -1
+                if ($tot -gt 0) { $pct = [int](100 * $done / $tot); if ($done -gt 0) { $eta = [int]($sec * ($tot - $done) / $done) } }
+                $txt = 'download ' + [math]::Round($done / 1MB) + ' / ' + [math]::Round($tot / 1MB) + ' MB'
+                if (Sw-CancelAsked ('download|' + $pct + '|' + $eta + '|' + $u0 + '|' + $txt)) { $script:SwCanceled = $true; throw 'canceled' }
+            }
+        }
+    } finally { $out.Close(); $in.Close(); $rs.Close() }
+}
 function Sw-Fetch([string]$url, [string]$jid, [string]$fname, [string]$sha) {
     $dir = Join-Path $env:ProgramData 'RustDeskNETH\pkgs'; if (-not (Test-Path $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
     $safe = ($fname -replace '[^\w.\-]', '_'); if (-not $safe) { $safe = 'installer.bin' }
     $f = Join-Path $dir ($jid + '-' + $safe)
-    (New-Object Net.WebClient).DownloadFile($url, $f)
+    Sw-Download $url $f
     if ($sha) {
         $fs = [IO.File]::OpenRead($f)
         try { $hh = ([BitConverter]::ToString((New-Object Security.Cryptography.SHA256Managed).ComputeHash($fs))).Replace('-', '').ToLower() } finally { $fs.Close() }
@@ -86,11 +103,12 @@ function Sw-Winget {
 function Sw-Log([string]$t) { if ($t) { $script:SwLog += $t.TrimEnd() + "`n" } }   # the job log: sent with the result, the panel keeps it for a few days
 function Sw-Script([string]$text, [string]$jid) {
     $f = Join-Path $env:TEMP ('rds-job-' + $jid + '.ps1'); $o = $f + '.out'
+    $env:RDS_PROGRESS = $f + '.prog'; Remove-Item $env:RDS_PROGRESS -Force -ErrorAction SilentlyContinue   # the script writes its stage/percent here
     [IO.File]::WriteAllText($f, '[Console]::OutputEncoding = [Text.Encoding]::UTF8' + "`r`n" + $text, (New-Object Text.UTF8Encoding($true)))
     try { return (Sw-Run 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File "' + $f + '"') $o) }
     finally {
         foreach ($x in @($o, ($o + '.err'))) { if (Test-Path -LiteralPath $x) { try { Sw-Log ([IO.File]::ReadAllText($x, [Text.Encoding]::UTF8)) } catch {} } }
-        Remove-Item $f, $o, ($o + '.err') -Force -ErrorAction SilentlyContinue
+        Remove-Item $f, $o, ($o + '.err'), $env:RDS_PROGRESS -Force -ErrorAction SilentlyContinue; $env:RDS_PROGRESS = ''
     }
 }
 function Sw-UninstallByName([string]$name, [string]$extra) {

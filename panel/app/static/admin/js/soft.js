@@ -18,8 +18,8 @@ function sfDraw(){const parts=SF.path?SF.path.split('/'):[];
  $('#sfBody').innerHTML=rows.join('')||'';$('#sfEmpty').hidden=SF.items.length>0;
  const hint=SF.ro?'Только чтение: установщики каталога. Добавить или заменить — в разделе «ПО» → «Каталог».':!SF.path?'WIN, MAC, LINUX — по ОС. Внутри: установщики каталога «ПО» и Packages — для своих дистрибутивов (zip с Office и т. п.).':/^(WIN|MAC|LINUX)\/Packages/.test(SF.path)?'Сюда — дистрибутивы и zip (правой кнопкой — «Распаковать»).':'';
  $('#sfHint').textContent=hint;$('#sfHint').hidden=!hint;
- $('#sfTasks').innerHTML=SF.tasks.map(t=>`<div class="note" style="margin:0 0 6px">🗜 Распаковка ${esc(t.path)}: ${t.err?'<b style="color:#c62828">ошибка — '+esc(t.err)+'</b>':t.fin?'готово':(t.total?Math.floor(100*t.done/t.total)+'%':'…')}</div>`).join('')+
-  SFUP.map(u=>`<div class="note" style="margin:0 0 6px">⬆ ${esc(u.name)}: ${u.err?'<b style="color:#c62828">'+esc(u.err)+'</b>':u.done?'загружен':Math.floor(100*u.have/Math.max(u.total,1))+'% ('+sfSize(u.have)+' из '+sfSize(u.total)+')'}</div>`).join('');
+ $('#sfTasks').innerHTML=SF.tasks.map(t=>`<div class="note" style="margin:0 0 6px">🗜 Распаковка ${esc(t.path)}: ${t.err?'<b style="color:#c62828">ошибка — '+esc(t.err)+'</b>':t.fin?'готово':(t.total?Math.floor(100*t.done/t.total)+'%'+(()=>{const sec=Date.now()/1000-(t.t0||0)-(typeof JSKEW!='undefined'?JSKEW:0),e=etaTxt(etaRate(t.done,t.total,sec));return t.t0&&e?' · '+spdTxt(t.done,sec)+' · осталось '+e:''})():'…')}</div>`).join('')+
+  SFUP.map(u=>`<div class="note" style="margin:0 0 6px">⬆ ${esc(u.name)}: ${u.err?'<b style="color:#c62828">'+esc(u.err)+'</b>':u.done?'загружен':Math.floor(100*u.have/Math.max(u.total,1))+'% ('+sfSize(u.have)+' из '+sfSize(u.total)+')'+(()=>{const sec=(Date.now()-u.t0)/1000,e=etaTxt(etaRate(u.have,u.total,sec));return e?' · '+spdTxt(u.have,sec)+' · осталось '+e:''})()}</div>`).join('');
  $('#sfDl').disabled=!SFSEL||(SF.items.find(x=>x.name==SFSEL)||{}).dir}
 function sfItem(tr){return tr&&tr.dataset.n!=null?SF.items.find(x=>x.name==tr.dataset.n):null}
 $('#sfCrumb').addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;e.preventDefault();sfLoad(a.dataset.p)});
@@ -53,7 +53,7 @@ sfZone.addEventListener('dragleave',e=>{if(e.target==sfZone)sfZone.classList.rem
 sfZone.addEventListener('drop',e=>{sfZone.classList.remove('drop');if(!SF.can_up||!e.dataTransfer.files.length)return;e.preventDefault();sfUpload([...e.dataTransfer.files])});
 async function sfUpload(files){const dir=SF.path;
  for(const f of files){if(SF.items.some(x=>x.name==f.name)&&!confirm('«'+f.name+'» уже есть. Заменить?'))continue;
-  const u={name:f.name,total:f.size,have:0,done:false,err:''};SFUP.push(u);sfDraw();
+  const u={name:f.name,total:f.size,have:0,done:false,err:'',t0:Date.now()};SFUP.push(u);sfDraw();
   const url=o=>'/admin/api/soft/upload?path='+encodeURIComponent(dir)+'&name='+encodeURIComponent(f.name)+'&total='+f.size+'&offset='+o;
   let fails=0;
   while(!u.done){const end=Math.min(u.have+(16<<20),f.size);

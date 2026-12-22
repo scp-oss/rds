@@ -303,7 +303,7 @@ def admin_jobs(req: Request, device: str = "", limit: int = 200):
         c.execute("update sw_jobs set status='error', msg=?, finished_at=? where " + STALE_SQL, (STALE_MSG, now(), now()))
         names = {r["id"]: r["hostname"] for r in c.execute("select id, hostname from devices")}
         _log_purge(c)
-        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at, tmo, (log is not null) as has_log from sw_jobs"
+        q = "select id, device_id, package_id, pkg_name, action, status, msg, created_by, created_at, started_at, finished_at, tmo, (log is not null) as has_log, case when status='running' then progress end as progress, progress_at from sw_jobs"
         rows = c.execute(q + (" where device_id=?" if device else "") + " order by id desc limit ?", ((device, min(limit, 1000)) if device else (min(limit, 1000),))).fetchall()
     return {"now": now(), "jobs": [{**dict(r), "hostname": names.get(r["device_id"], "")} for r in rows if mine is None or r["device_id"] in mine]}
 
@@ -335,7 +335,10 @@ async def rds_jobstate(req: Request):
     j = await body_json(req); i = _client_auth(j)
     try: jid = int(j.get("job") or 0)
     except ValueError: raise HTTPException(400)
-    with db() as c: r = c.execute("select status from sw_jobs where id=? and device_id=?", (jid, i)).fetchone()
+    prog = clip(j.get("prog"), 300).strip()
+    with db() as c:
+        r = c.execute("select status from sw_jobs where id=? and device_id=?", (jid, i)).fetchone()
+        if prog and r and r["status"] == "running": c.execute("update sw_jobs set progress=?, progress_at=? where id=?", (prog, now(), jid))
     return {"cancel": bool(r and r["status"] == "canceled")}
 
 @router.post("/admin/api/jobs/clear")

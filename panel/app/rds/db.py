@@ -123,7 +123,9 @@ with db() as c:
     c.execute("alter table sw_jobs add column if not exists tmo int")
     c.execute("alter table sw_jobs add column if not exists sw_before text")
     c.execute("alter table sw_jobs add column if not exists log text")      # вывод задания с ПК (хранится недолго, см. JOB_LOG_DAYS)
-    c.execute("alter table sw_jobs add column if not exists log_at bigint")   # список ПО до установки — чтобы узнать имя программы
+    c.execute("alter table sw_jobs add column if not exists log_at bigint")
+    c.execute("alter table sw_jobs add column if not exists progress text")   # этап|процент|осталось с|начало этапа|текст — от агента во время выполнения
+    c.execute("alter table sw_jobs add column if not exists progress_at bigint")   # список ПО до установки — чтобы узнать имя программы
     c.execute("alter table sw_packages add column if not exists post_script text default ''")
     c.execute("create index if not exists audit_ts on audit(ts)")
     c.execute("create index if not exists tokens_user on tokens(username)")

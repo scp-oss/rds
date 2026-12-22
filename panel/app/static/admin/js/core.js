@@ -124,3 +124,9 @@ const IC={conn:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
  const later=()=>{if(!q)q=requestAnimationFrame(scan)};
  new MutationObserver(later).observe(document.body,{childList:true,subtree:true});   // показ/скрытие вкладок ловит ResizeObserver
  addEventListener('resize',later);later()})();
+
+// сколько осталось: по скорости (done из total за sec секунд) или по оценке; «≈» — оценка
+function etaTxt(sec,approx){if(sec==null||sec<0||!isFinite(sec))return '';sec=Math.round(sec);const a=approx?'≈ ':'';if(sec<60)return a+'меньше минуты';const m=Math.round(sec/60);return a+(m>=60?Math.floor(m/60)+' ч '+(m%60?m%60+' мин':''):m+' мин')}
+function etaRate(done,total,sec){return done>0&&total>done&&sec>3?sec*(total-done)/done:(total&&done>=total?0:-1)}
+function spdTxt(done,sec){return sec>1&&done>0?sfSizeG(done/sec)+'/с':''}
+function sfSizeG(b){const u=['Б','КБ','МБ','ГБ','ТБ'];let i=0;while(b>=1024&&i<4){b/=1024;i++}return (i?b.toFixed(b<10?1:0):b)+' '+u[i]}

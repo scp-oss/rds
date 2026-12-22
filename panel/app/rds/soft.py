@@ -241,7 +241,7 @@ async def soft_unzip(req: Request):
     if dest.exists() and not dest.is_dir(): raise HTTPException(409, "Рядом есть файл с именем папки")
     dest.mkdir(exist_ok=True)
     tid = str(int(time.time() * 1000))
-    with _tl: TASKS[tid] = {"path": rel, "done": 0, "total": 0, "err": "", "fin": 0, "by": u["username"]}
+    with _tl: TASKS[tid] = {"path": rel, "done": 0, "total": 0, "err": "", "fin": 0, "t0": time.time(), "by": u["username"]}
     threading.Thread(target=_unzip, args=(tid, full, dest), daemon=True).start()
     admin_log(u["username"], _ip(req), "хранилище ПО: распаковка", rel)
     return {"ok": True, "task": tid}
