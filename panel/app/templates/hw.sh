@@ -33,7 +33,9 @@ remove_client() {
     rm -rf /var/root/Library/Preferences/com.carriez.RustDesk /Users/*/Library/Preferences/com.carriez.RustDesk 2>/dev/null
     [ -e /Applications/RustDesk.app ] && E="RustDesk.app не удалён"
   else
+    systemctl disable rustdesk-neth-agent >/dev/null 2>&1   # остановить — в самом конце: этот скрипт может быть запущен самим агентом
     systemctl disable --now rustdesk-neth-poll.timer rustdesk-neth-hw.timer rustdesk >/dev/null 2>&1
+    rm -f /etc/systemd/system/rustdesk-neth-agent.service
     rm -f /etc/systemd/system/rustdesk-neth-poll.timer /etc/systemd/system/rustdesk-neth-poll.service \
           /etc/systemd/system/rustdesk-neth-hw.timer /etc/systemd/system/rustdesk-neth-hw.service /etc/cron.daily/rustdesk-neth-hw
     if command -v apt-get >/dev/null 2>&1 && dpkg -s rustdesk >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rustdesk >/dev/null 2>&1
@@ -51,6 +53,7 @@ remove_client() {
   postq "$API/api/rds/cmdresult" "$J2" >/dev/null 2>&1 || postq "$BASE/api/rds/cmdresult" "$J2" >/dev/null 2>&1
   [ -z "$E" ] || return 0
   rm -rf "$AKDIR"   # агент и его ключ (/usr/local/lib/rustdesk-neth или /Library/Application Support/RustDeskNETH)
+  [ "$(uname -s)" = Darwin ] || { systemctl stop rustdesk-neth-agent >/dev/null 2>&1; systemctl daemon-reload >/dev/null 2>&1; }
 }
 # задания «Программы» из панели (установка / обновление / удаление); все значения приходят в base64
 sw_job() {
@@ -144,12 +147,18 @@ ensure_api() {
   return 0
 }
 ensure_api
-if [ -n "${RD_POLL:-}" ]; then
+# Rust-агент (служба rustdesk-neth-agent) опрашивает панель сам; таймер — запасной путь, когда агент не работает.
+# RD_DO_R — ответ панели, который агент передал сюда (обновление RustDesk, удаление клиента, выключение, сбор данных).
+if [ -n "${RD_POLL:-}" ] && [ -z "${RD_DO_R:-}" ] && [ -f "$AKDIR/agent.alive" ]; then
+  T=$(tr -dc 0-9 < "$AKDIR/agent.alive"); [ -n "$T" ] && [ $(( $(date +%s) - T )) -lt 150 ] && exit 0
+fi
+if [ -n "${RD_POLL:-}" ] || [ -n "${RD_DO_R:-}" ]; then
   ID=$(rd_id); [ -n "$ID" ] || exit 0
   if [ "$(uname -s)" = Darwin ]; then RDV=$(defaults read /Applications/RustDesk.app/Contents/Info CFBundleShortVersionString 2>/dev/null)
   else RDV=$("$(command -v rustdesk || echo /usr/bin/rustdesk)" --version 2>/dev/null | head -1); fi; RDV=$(printf '%s' "$RDV" | tr -dc 0-9.)
   Q=$(printf '{%s,"id":"%s","rdv":"%s"}' "$(auth)" "$ID" "$RDV")
-  R=$(postq "$API/api/rds/poll" "$Q" 2>/dev/null || postq "$BASE/api/rds/poll" "$Q" 2>/dev/null)
+  if [ -n "${RD_DO_R:-}" ]; then R="$RD_DO_R"; unset RD_DO_R   # дочерним запускам (сбор данных) — обычный режим
+  else R=$(postq "$API/api/rds/poll" "$Q" 2>/dev/null || postq "$BASE/api/rds/poll" "$Q" 2>/dev/null); fi
   akey_save "$R"
   # «Обновить данные» из карточки Hardware и задания «Программы» (после задания — обновить список установленного ПО)
   case "$R" in *'"cmd":"hw"'*) RD_HW_TASK=1 RD_POLL= /bin/sh "$0" >/dev/null 2>&1; exit 0;; esac
@@ -383,6 +392,26 @@ if HR=$(post "$API" 2>/dev/null) || HR=$(post "$BASE" 2>/dev/null); then
   akey_save "$HR"
   say "Данные обновлены: ID $ID | $CPU | $GPU | ОЗУ $(( ${RAM:-0} / 1073741824 )) ГБ | $DISK | ${NT:-?} ${SPD:+$SPD Мбит/с} | MAC $MAC | IP $LIP"
 else say "Сервер не ответил"; exit 1; fi
+# Rust-агент (Linux x86_64, systemd): задания «Программы» — скачивание в несколько потоков, установка, удаление
+install_agent() {
+  [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1 && [ -d /etc/systemd/system ] || return 0
+  case "$(uname -m)" in x86_64|amd64) ;; *) return 0;; esac
+  D=/usr/local/lib/rustdesk-neth; mkdir -p "$D"
+  CJ=$(printf '{"api":"%s","base":"%s","token":"%s"}' "$API" "$BASE" "$TOKEN")
+  if [ ! -f "$D/agent.json" ] || [ "$(cat "$D/agent.json")" != "$CJ" ]; then (umask 077; printf '%s' "$CJ" > "$D/agent.json"); fi
+  if [ ! -x "$D/rds-agent" ]; then
+    get "$BASE/rds-agent-linux" > "$D/rds-agent.dl" 2>/dev/null && [ "$(wc -c < "$D/rds-agent.dl")" -gt 100000 ] && [ "$(head -c 4 "$D/rds-agent.dl" | tail -c 3)" = ELF ] \
+      && chmod 755 "$D/rds-agent.dl" && mv "$D/rds-agent.dl" "$D/rds-agent" || { rm -f "$D/rds-agent.dl"; return 0; }
+  fi
+  U=/etc/systemd/system/rustdesk-neth-agent.service
+  if [ ! -f "$U" ]; then
+    printf '[Unit]\nDescription=RustDesk NETH agent: software jobs from the RDS panel\nAfter=network-online.target\nWants=network-online.target\n[Service]\nExecStart=%s/rds-agent run\nRestart=always\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n' "$D" > "$U"
+    systemctl daemon-reload >/dev/null 2>&1
+  fi
+  systemctl is-enabled --quiet rustdesk-neth-agent 2>/dev/null || systemctl enable rustdesk-neth-agent >/dev/null 2>&1
+  systemctl is-active --quiet rustdesk-neth-agent 2>/dev/null || systemctl start rustdesk-neth-agent >/dev/null 2>&1
+}
+install_agent
 # автообновление (только от root и не из самого расписания)
 [ -z "${RD_HW_TASK:-}" ] || exit 0
 if [ "$(id -u)" != 0 ]; then say "Автообновление НЕ установлено: запустите команду через sudo."; exit 0; fi

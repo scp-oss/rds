@@ -190,6 +190,20 @@ def agent_auth(j, bind=False):
 
 def _client_auth(j): return agent_auth(j)[0]
 
+_AGV = {}
+def agent_versions():
+    """sha256 сборок Rust-агента (static/agent): agv_win / agv_linux — агент сверяет со своим и обновляется."""
+    from rds.client_page import AGENT_DIR
+    out = {}
+    for k, n in (("agv_win", "rds-agent.exe"), ("agv_linux", "rds-agent-linux")):
+        f = AGENT_DIR / n
+        try: st = f.stat()
+        except OSError: continue
+        key = (st.st_mtime_ns, st.st_size)
+        if _AGV.get(n, (None,))[0] != key: _AGV[n] = (key, hashlib.sha256(f.read_bytes()).hexdigest())
+        out[k] = _AGV[n][1]
+    return out
+
 @router.post("/api/rds/poll")
 async def rds_poll(req: Request):
     j = await body_json(req); i, nk = agent_auth(j, bind=True)
@@ -203,7 +217,7 @@ async def _rds_poll(i, j):
     rdv = clip(j.get("rdv"), 40).strip()   # версия RustDesk от агента: sysinfo шлёт только клиент, подключённый к серверу
     if re.fullmatch(r"\d+(\.\d+){1,3}", rdv):
         with db() as c: c.execute("update devices set version=? where id=? and coalesce(version,'')<>?", (rdv, i, rdv))
-    ver = {"hwv_win": HWV_WIN, "hwv_unix": HWV_UNIX}   # агент обновит сборщик, если его версия другая
+    ver = {"hwv_win": HWV_WIN, "hwv_unix": HWV_UNIX, **agent_versions()}   # агент обновит сборщик (и Rust-агент — себя), если версия другая
     with db() as c:
         r = c.execute("select cmd, cmd_at from devices where id=?", (i,)).fetchone()
         if not r: return {}

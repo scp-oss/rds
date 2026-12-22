@@ -3,3 +3,7 @@ data/
 __pycache__/
 *.pyc
 *.bak*
+
+# сборки Rust-агента (agent/build.sh)
+agent/target/
+panel/app/static/agent/

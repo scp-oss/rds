@@ -1,0 +1,29 @@
+[package]
+name = "rds-agent"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "RDS panel agent: software jobs (download, install, uninstall) with progress; hardware inventory stays in hw.ps1 / hw.sh"
+
+[dependencies]
+prism-engine = { git = "https://github.com/FortoGraphy/prism-download-manager", rev = "79916ec5301fed888f890aac2273a8762827da86" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "fs", "io-util", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+regex = "1"
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+winreg = "0.55"
+msi = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

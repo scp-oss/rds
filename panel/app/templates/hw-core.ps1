@@ -393,6 +393,36 @@ function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps
     return $o
 }
 # periodic refresh (at startup and every 12 h) so the panel notices hardware changes; needs admin rights
+# Rust agent (rds-agent.exe, service RustDeskNETH-agent): software jobs with multi-connection downloads and progress.
+# Windows 10+ x64 only; elsewhere this PowerShell agent keeps doing everything.
+function Install-Agent([string]$base) {
+    try {
+        if ([Environment]::OSVersion.Version.Major -lt 10 -or -not ([Environment]::Is64BitOperatingSystem)) { return }
+        if (-not (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { return }
+        $dir = Join-Path $env:ProgramData 'RustDeskNETH'; if (-not (Test-Path $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+        $cf = Join-Path $dir 'agent.json'
+        $j = '{"api":' + (JStr $API) + ',"base":' + (JStr $BASE) + ',"token":' + (JStr $TOKEN) + '}'
+        if (-not (Test-Path $cf) -or ([IO.File]::ReadAllText($cf)) -ne $j) {
+            [IO.File]::WriteAllText($cf, $j)
+            & icacls.exe $cf /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' 2>$null | Out-Null
+        }
+        $exe = Join-Path $dir 'rds-agent.exe'
+        $svc = Get-Service -Name 'RustDeskNETH-agent' -ErrorAction SilentlyContinue
+        if (-not (Test-Path $exe)) {
+            $tmp = $exe + '.dl'; (New-Object Net.WebClient).DownloadFile($base + '/rds-agent.exe', $tmp)
+            $b = [IO.File]::ReadAllBytes($tmp); if ($b.Length -lt 100000 -or $b[0] -ne 77 -or $b[1] -ne 90) { Remove-Item $tmp -Force; return }   # MZ
+            Move-Item $tmp $exe -Force
+        }
+        if (-not $svc) {
+            & sc.exe create RustDeskNETH-agent binPath= ('"' + $exe + '" service') start= auto DisplayName= 'RustDesk NETH agent' 2>$null | Out-Null
+            & sc.exe description RustDeskNETH-agent 'RDS panel: software jobs (download, install, uninstall)' 2>$null | Out-Null
+            & sc.exe failure RustDeskNETH-agent reset= 86400 actions= restart/5000/restart/10000/restart/60000 2>$null | Out-Null
+            & sc.exe failureflag RustDeskNETH-agent 1 2>$null | Out-Null
+            $svc = Get-Service -Name 'RustDeskNETH-agent' -ErrorAction SilentlyContinue
+        }
+        if ($svc -and $svc.Status -ne 'Running') { Start-Service -Name 'RustDeskNETH-agent' -ErrorAction SilentlyContinue }
+    } catch {}
+}
 function Install-HwTask([string]$base) {
     try {
         $dir = Join-Path $env:ProgramData 'RustDeskNETH'

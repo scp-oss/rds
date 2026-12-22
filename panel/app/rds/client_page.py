@@ -1,5 +1,6 @@
 """RDS-панель: страница для клиентов (rd01): скачивание установщиков и скриптов."""
 import hashlib
+from pathlib import Path
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi.responses import FileResponse
@@ -105,6 +106,17 @@ def whoami(req: Request):
 def update_ps1(req: Request):
     """Для агента обновления на Windows: тот же setup.ps1 (этапы prep/download/install)."""
     client_only(req); return PlainTextResponse(render("setup.ps1", True), headers={"Cache-Control": "no-store"})
+
+AGENT_DIR = Path(__file__).resolve().parent.parent / "static" / "agent"   # сборки rds-agent (Rust): rds-agent.exe, rds-agent-linux
+
+@router.get("/rds-agent.exe")
+@router.get("/rds-agent-linux")
+def agent_bin(req: Request):
+    """Rust-агент для ПК: служба заданий (скачивание в несколько потоков, установка, удаление)."""
+    client_only(req)
+    f = AGENT_DIR / req.url.path.lstrip("/")
+    if not f.is_file(): raise HTTPException(404)
+    return FileResponse(f, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 @router.get("/hw.ps1")
 def hw_ps1(req: Request):

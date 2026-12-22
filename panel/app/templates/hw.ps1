@@ -1,4 +1,4 @@
-param([switch]$Task, [switch]$Poll)
+param([switch]$Task, [switch]$Poll, [string]$Do = '')
 # RustDesk NETH: update hardware / printers / IP / MAC of this PC in the panel WITHOUT reinstalling RustDesk.
 # Run in PowerShell as administrator (then it also installs the automatic refresh at startup and every 12 h):
 #   iex ((New-Object Net.WebClient).DownloadString('__BASE__/hw.ps1'))
@@ -258,17 +258,26 @@ function Remove-Client {
     $x = Post ($API + '/api/rds/cmdresult') $res; if (-not $x) { [void](Post ($BASE + '/api/rds/cmdresult') $res) }
     if ($err) { return }
     # our tasks and the agent folder (this script runs from it: delete a few seconds later from a separate process)
+    & sc.exe stop RustDeskNETH-agent 2>$null | Out-Null; & taskkill.exe /F /IM rds-agent.exe 2>$null | Out-Null; & sc.exe delete RustDeskNETH-agent 2>$null | Out-Null
     foreach ($t in @('hw-startup', 'hw-12h', 'poll')) { & schtasks.exe /Delete /F /TN ('RustDeskNETH\' + $t) 2>$null | Out-Null }
     try { $svc = New-Object -ComObject 'Schedule.Service'; $svc.Connect(); $svc.GetFolder('\').DeleteFolder('RustDeskNETH', 0) } catch {}
     $dir = Join-Path $env:ProgramData 'RustDeskNETH'
     Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 6 127.0.0.1 >nul & rmdir /s /q "' + $dir + '"') -WindowStyle Hidden
 }
-if ($Poll) {
+if ($Poll -and -not $Do) {
+    # the Rust agent (service RustDeskNETH-agent) polls the panel itself; this task is the fallback when it is not running
+    $al = Join-Path $env:ProgramData 'RustDeskNETH\agent.alive'
+    if (Test-Path $al) { [int64]$t = 0; [void][int64]::TryParse(([IO.File]::ReadAllText($al)).Trim(), [ref]$t); $nw = [int64](([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds); if ($nw - $t -lt 150) { return } }
+}
+if ($Poll -or $Do) {
     # every 5 min: ask the panel for commands (only "update" for now)
     $rdv = ''; try { $rdv = ([string](Get-Item $rd).VersionInfo.ProductVersion) -replace '[^0-9.]', '' } catch {}
     $q = '{' + (Auth) + ',"id":' + (JStr $id) + ',"rdv":' + (JStr $rdv) + '}'
+    if ($Do) { $r = '{"cmd":"' + ($Do -replace '[^a-z]', '') + '"}' }   # a command the Rust agent received from the panel
+    else {
     $r = Post ($API + '/api/rds/poll') $q
     if (-not $r) { $r = Post ($BASE + '/api/rds/poll') $q }
+    }
     Ak-Save $r
     if ($r -and $r -match '"cmd"\s*:\s*"(shutdown|reboot)"') {
         $what = $matches[1]
@@ -320,6 +329,7 @@ if ($Task) {
         if ((Get-Item $tmp).Length -gt 2000 -and (Get-Content $tmp -TotalCount 1) -match '^param') { Move-Item $tmp $me -Force } else { Remove-Item $tmp -Force }
     } catch {}
 }
+if ($Task -or $AKC -eq 'true') { Install-Agent $BASE }
 $h = Get-HwInfo
 $body = '{' + (Auth) + ',"id":' + (JStr $id) + (HwJson $h) + ',"printers":' + (JStr (Get-PrintersJson -NoDefault:$Task)) + ',"scanners":' + (JStr (Get-ScannersJson)) + ',"antivirus":' + (JStr (Get-AvJson)) + ',"software":' + (JStr (Get-SoftwareJson)) + '}'
 $r = Post ($API + '/api/rds/hwinfo') $body

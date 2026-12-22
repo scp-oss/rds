@@ -1,0 +1,5 @@
+# образ для build.sh: docker build -t rds-rust-build -f Dockerfile.build .
+FROM rust:1-bookworm
+RUN apt-get update -qq && apt-get install -y -qq clang lld llvm cmake nasm musl-tools >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-musl && cargo install --locked cargo-xwin
+ENV XWIN_ACCEPT_LICENSE=1

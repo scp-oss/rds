@@ -1,0 +1,8 @@
+rds-agent — агент RDS-панели (задания «Программы»: скачивание, установка, удаление).
+
+Использует сторонний код:
+- prism-engine (prism-download-manager, https://github.com/FortoGraphy/prism-download-manager) — MIT License.
+  Многопоточное скачивание с докачкой и проверкой контрольной суммы (зависимость Cargo).
+- Bulk Crap Uninstaller (https://github.com/BCUninstaller/Bulk-Crap-Uninstaller) — Apache License 2.0,
+  Copyright (c) Marcin Szeniak. В src/uninst.rs перенесена логика определения типа деинсталлятора
+  (MSI, Inno Setup, NSIS, InstallShield) и ключи «тихого» удаления; код переписан на Rust.
