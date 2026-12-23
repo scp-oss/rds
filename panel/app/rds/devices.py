@@ -6,6 +6,7 @@ import threading
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import APIRouter
+from fastapi import Response
 from urllib.parse import urlparse
 from rds.config import API_URL, CLIENT_URL, D, DIST, HBBS_DB, ONLINE_SEC, RDS_HOST
 from rds.db import db
@@ -48,7 +49,7 @@ def devices(req: Request):
         if seen.get(r["id"], 0) > (r["last_seen"] or 0): r["last_seen"] = seen[r["id"]]
         r["has_password"] = bool(r.pop("password")); r["online"] = bool(r["last_seen"] and t - r["last_seen"] < ONLINE_SEC)
         r["in_hbbs"] = r["id"] in peers; r["fav"] = r["id"] in favs; r["hw_changed"] = hwch.get(r["id"])
-        r["has_hw"] = bool(r.get("hw_cpu") or r.get("cpu")); r.pop("printers", None); r.pop("scanners", None); r.pop("antivirus", None); r["sw_count"] = len(json.loads(r.pop("software", None) or "[]"))
+        r["has_hw"] = bool(r.get("hw_cpu") or r.get("cpu")); r["sw_count"] = int(r.get("sw_count") or 0)
         r["agent_ok"] = now() - int(r.get("agent_at") or 0) < 300
         r["agent_bound"] = bool(r.pop("agent_key_sha", "")); r.pop("agent_key_at", None); r.pop("agent_bind_until", None)
         # ключи Windows/Office в список не отдаём (раньше уходили целиком всем, кто видит ПК); для поиска — kq:
@@ -84,7 +85,8 @@ def devices(req: Request):
     res.sort(key=lambda r: (not r.get("fav"), not r["online"], r["source"] == "hbbs",
                             0 if r["online"] else -(r.get("last_seen") or r.get("installed_at") or 0),
                             (r.get("hostname") or "").lower(), r["id"]))
-    return {"devices": res, "now": t, "latest": current_version() or ""}
+    # 1.0.33: готовый JSON мимо jsonable_encoder FastAPI (на 10 000 ПК он один занимал ~1,5 с)
+    return Response(json.dumps({"devices": res, "now": t, "latest": current_version() or ""}, ensure_ascii=False, separators=(",", ":"), default=str), media_type="application/json")
 
 @router.post("/admin/api/devices/{i}/wake")
 def device_wake(i: str, req: Request):

@@ -100,7 +100,7 @@ $('#fDays').addEventListener('change',e=>{FLT.days=Math.max(1,+e.target.value||3
 $('#fSw').addEventListener('input',e=>{FLT.sw=e.target.value.trim();fltSave();clearTimeout(SWT);SWT=setTimeout(swIds,400)});
 $('#fClr').onclick=()=>{FLT={os:'',osl:[],st:'',days:30,grp:'',loc:'',ag:'',act:'',sw:''};SWIDS=null;fltSave();fltUi();draw()};
 // выгрузка показанных ПК в CSV (право «export»): разделитель «;» и BOM — Excel открывает сразу
-$('#csvBtn').onclick=()=>{const L=all.filter(x=>SHOWN.includes(x.id)),q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+$('#csvBtn').onclick=()=>{const SS=new Set(SHOWN),L=all.filter(x=>SS.has(x.id)),q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
  const H=['ID','Имя ПК','ОС','В сети','Последний раз','Пользователь ПК','Имя и фамилия','Группы','Пользователь панели','IP внешний','IP локальный','MAC','Процессор','Активация Windows','Office','Локация','Телефон','Заметка'];
  const rows=L.map(x=>[x.id,x.hostname,fmtOS(x.os),x.online?'да':'нет',x.last_seen?new Date(x.last_seen*1000).toLocaleString('ru-RU'):'',pcUsers(x).main||x.username||'',x.person_ad||x.person||'',(x.groups||[]).join(', '),x.owner_name||x.owner||'',x.ext_ip||'',x.local_ip||'',x.mac||'',x.cpu||'',x.activation||'',x.office||'',x.location||'',x.phone||'',x.note||'']);
  const b=new Blob(['\ufeff'+[H,...rows].map(r=>r.map(q).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');
@@ -116,6 +116,7 @@ function rowMatch(x,q,phrase){if(!q)return true;const N=s=>String(s||'').toLower
  return N(q).split(/\s+/).filter(Boolean).every(has)}
 let GV='l',GCOL=new Set();try{if(localStorage.getItem('rds_gview')=='g')GV='g';GCOL=new Set(JSON.parse(localStorage.getItem('rds_gcol')||'[]'))}catch(e){}
 function gvSave(){try{localStorage.setItem('rds_gview',GV);localStorage.setItem('rds_gcol',JSON.stringify([...GCOL]))}catch(e){}}
+let LIM=500;const MORE=(n,all,cols)=>`<tr class="more"><td colspan="${cols}"><button type="button" class="btn sm moreb">Показать ещё ${Math.min(500,all-n)}</button> <span class="mut">показано ${n} из ${all}</span></td></tr>`;
 function draw(){const q=$('#q').value.trim().toLowerCase(),cols=visCols();
  let L=q.includes(' ')?sorted(all).filter(x=>rowMatch(x,q,true)):[];if(!L.length)L=sorted(all).filter(x=>rowMatch(x,q));
  L=L.filter(fltMatch);fltCount(L.length);SHOWN=L.map(x=>x.id);const R=x=>`<tr class="${NEW.has(x.id)?'new':''} ${SEL.has(x.id)?'selr':''}">${SELOK()?`<td class="ck"><input type="checkbox" class="sel" value="${esc(x.id)}" ${SEL.has(x.id)?'checked':''} aria-label="Выбрать ${esc(x.id)}"></td>`:''}${
@@ -124,9 +125,9 @@ function draw(){const q=$('#q').value.trim().toLowerCase(),cols=visCols();
  let h='';if(GV=='g'&&L.length){const m=new Map();L.forEach(x=>{const gs=(x.groups&&x.groups.length)?x.groups:[''];gs.forEach(g=>{if(!m.has(g))m.set(g,[]);m.get(g).push(x)})});
   const n=cols.length+(SELOK()?1:0),names=[...m.keys()].sort((a,b)=>!a?1:!b?-1:a.localeCompare(b,'ru'));
   h=names.map(g=>{const xs=m.get(g),on=xs.filter(x=>x.online).length,c=GCOL.has(g)&&!q;
-   return `<tr class="grow"><td colspan="${n}"><button type="button" class="gtog" data-g="${esc(g)}" aria-expanded="${!c}"><span class="ar">${c?'▸':'▾'}</span><b>${g?esc(g):'Без группы'}</b><span class="mut">${xs.length} · в сети ${on}</span></button></td></tr>`+(c?'':xs.map(R).join(''))}).join('')}
- else h=L.map(R).join('');
- $('#tb').innerHTML=h||`<tr><td colspan="${cols.length+1}" class="mut">Пока нет устройств</td></tr>`;bulkUi();tick()}
+   return `<tr class="grow"><td colspan="${n}"><button type="button" class="gtog" data-g="${esc(g)}" aria-expanded="${!c}"><span class="ar">${c?'▸':'▾'}</span><b>${g?esc(g):'Без группы'}</b><span class="mut">${xs.length} · в сети ${on}</span></button></td></tr>`+(c?'':xs.slice(0,LIM).map(R).join('')+(xs.length>LIM?MORE(LIM,xs.length,n):''))}).join('')}
+ else h=L.slice(0,LIM).map(R).join('')+(L.length>LIM?MORE(LIM,L.length,cols.length+(SELOK()?1:0)):'');
+ $('#tb').onclick=e=>{if(e.target.closest('.moreb')){LIM+=500;draw()}};$('#tb').innerHTML=h||`<tr><td colspan="${cols.length+1}" class="mut">Пока нет устройств</td></tr>`;bulkUi();tick()}
 $('#gv').onclick=e=>{const b=e.target.closest('button');if(!b)return;GV=b.dataset.v;gvSave();draw()};
 $('#gvAll').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.a=='1')GCOL.clear();else all.forEach(x=>{const gs=(x.groups&&x.groups.length)?x.groups:[''];gs.forEach(g=>GCOL.add(g))});gvSave();draw()};
 $('#tb').addEventListener('click',e=>{const b=e.target.closest('.gtog');if(!b)return;e.stopPropagation();const g=b.dataset.g;GCOL.has(g)?GCOL.delete(g):GCOL.add(g);gvSave();draw()},true);

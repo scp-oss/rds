@@ -389,6 +389,9 @@ def apply_hw(i, f, guard=True):
                     elif old and f[k] != old: changes.append((k, old, f[k]))
             for k, old, new in changes:
                 c.execute("insert into hw_history(id, ts, field, old, new) values(?,?,?,?,?)", (i, now(), k, old, new))
+    if "software" in f:
+        try: f["sw_count"] = len(json.loads(f["software"] or "[]"))
+        except (ValueError, TypeError): f["sw_count"] = 0
     upsert(i, **f)
     if changes: print(f"[hw] {i}: изменилось {[k for k, _, _ in changes]}", flush=True)
     return [k for k, _, _ in changes]

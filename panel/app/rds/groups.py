@@ -29,11 +29,24 @@ def clean_groups(v):
         if g and GROUP_RX.match(g) and g not in out: out.append(g)
     return out
 
+# 1.0.33: тяжёлые поля (списки ПО/принтеров/антивирусов, отложенный отчёт) списку и проверкам доступа не нужны,
+# а «select *» на 10 000 ПК читал ~400 МБ. Нужны — отдельным запросом по одному ПК.
+HEAVY_COLS = ("software", "printers", "scanners", "antivirus", "hw_pending")
+_LIGHT = []
+
+def light_cols():
+    if not _LIGHT:
+        with db() as c:
+            cols = [r[0] for r in c.execute("select column_name from information_schema.columns where table_name='devices' order by ordinal_position")]
+        _LIGHT.append(", ".join(x for x in cols if x not in HEAVY_COLS))
+    return _LIGHT[0]
+
 def visible_devices(u):
+    cols = light_cols()
     with db() as c:
-        if u["is_admin"]: return c.execute("select * from devices").fetchall()
+        if u["is_admin"]: return c.execute(f"select {cols} from devices").fetchall()
         # 1.0.18: ПК в карантине (ждёт принятия) видят только администраторы
-        return c.execute("select * from devices where coalesce(pending,0)=0 and (owner=? or id in (select id from device_groups where group_name in "
+        return c.execute(f"select {cols} from devices where coalesce(pending,0)=0 and (owner=? or id in (select id from device_groups where group_name in "
                          "(select group_name from user_groups where username=?)))", (u["username"], u["username"])).fetchall()
 
 def dev_groups():

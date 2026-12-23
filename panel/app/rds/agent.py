@@ -1,4 +1,5 @@
 """RDS-панель: агент RDS на ПК: регистрация установщиком, ключ агента, опрос команд, отчёты."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -107,6 +108,8 @@ async def hwinfo(req: Request):
 # получает команду (cmd → 'running'), обновляет RustDesk и сообщает /api/rds/cmdresult.
 def _ak_sha(k): return hashlib.sha256(("rds-agent-key:" + k).encode()).hexdigest()
 
+AGENT_AT_STEP = 120   # 1.0.33: как часто обновлять devices.agent_at (с). «Агент на связи» в списке — моложе 300 с
+
 def agent_strict(): return setting("agent_key_strict", "0") == "1"
 
 # ID RustDesk на одном и том же ПК может смениться (Linux: служба запустила процесс в сеансе экрана входа или
@@ -141,9 +144,10 @@ def rebind_by_key(i, ak):
     """Ключ агента принадлежит другому ПК → это тот же компьютер с новым ID RustDesk: перенести запись на i."""
     if not ak or not ID_RX.match(i): return False
     with db() as c:
-        r = c.execute("select id from devices where agent_key_sha=? and id<>?", (_ak_sha(ak), i)).fetchone()
         cur = c.execute("select agent_key_sha from devices where id=?", (i,)).fetchone()
-    if not r or (cur and cur["agent_key_sha"]): return False
+        if cur and cur["agent_key_sha"]: return False   # у этого ID уже свой ключ — переносить нечего
+        r = c.execute("select id from devices where agent_key_sha=? and id<>?", (_ak_sha(ak), i)).fetchone()
+    if not r: return False
     return rebind_device(r["id"], i)
 
 def dedupe_by_uuid(i, hostname):
@@ -206,22 +210,27 @@ def agent_versions():
 
 @router.post("/api/rds/poll")
 async def rds_poll(req: Request):
-    j = await body_json(req); i, nk = agent_auth(j, bind=True)
-    h = clip(req.headers.get("host"), 100)
+    j = await body_json(req); h = clip(req.headers.get("host"), 100)
+    return await asyncio.to_thread(_rds_poll_sync, j, h)   # 1.0.33: БД синхронная — в поток, цикл событий не ждёт
+
+def _rds_poll_sync(j, h):
+    i, nk = agent_auth(j, bind=True)
     with db() as c: c.execute("update devices set agent_host=? where id=? and coalesce(agent_host,'')<>?", (h, i, h))
-    r = await _rds_poll(i, j)
+    r = _rds_poll(i, j)
     if nk: r = {**(r or {}), "akey_new": nk}
     return r
 
-async def _rds_poll(i, j):
+def _rds_poll(i, j):
     rdv = clip(j.get("rdv"), 40).strip()   # версия RustDesk от агента: sysinfo шлёт только клиент, подключённый к серверу
     if re.fullmatch(r"\d+(\.\d+){1,3}", rdv):
         with db() as c: c.execute("update devices set version=? where id=? and coalesce(version,'')<>?", (rdv, i, rdv))
     ver = {"hwv_win": HWV_WIN, "hwv_unix": HWV_UNIX, **agent_versions()}   # агент обновит сборщик (и Rust-агент — себя), если версия другая
     with db() as c:
-        r = c.execute("select cmd, cmd_at from devices where id=?", (i,)).fetchone()
+        r = c.execute("select cmd, cmd_at, agent_at from devices where id=?", (i,)).fetchone()
         if not r: return {}
-        c.execute("update devices set agent_at=? where id=?", (str(now()), i))
+        try: last = int(r["agent_at"] or 0)
+        except ValueError: last = 0
+        if now() - last >= AGENT_AT_STEP: c.execute("update devices set agent_at=? where id=?", (str(now()), i))
         cmd, at = r["cmd"] or "", int(r["cmd_at"] or 0)
         if cmd == "running" and now() - at > 1800:      # агент пропал посреди обновления
             c.execute("update devices set cmd='', cmd_result=? where id=?", ("ошибка: обновление не завершилось за 30 мин", i)); return ver
