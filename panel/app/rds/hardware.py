@@ -18,7 +18,7 @@ router = APIRouter()
 
 HW_TRACK = {"hw_cpu": "Процессор", "gpu": "Видеокарта", "hw_ram": "Память", "disk": "Системный диск", "nic": "Сеть",
             "mac": "MAC", "printers": "Принтеры", "scanners": "Сканеры", "antivirus": "Антивирус", "pc_users": "Пользователи", "activation": "Активация Windows", "office": "MS Office",
-            "board": "Материнская плата", "gpu_mem": "Видеопамять", "bt": "Bluetooth"}
+            "board": "Материнская плата", "gpu_mem": "Видеопамять", "bt": "Bluetooth", "parts": "Комплектующие"}
 ACT_STATUS = {"0": "Не активирована", "1": "Активирована", "2": "Льготный период (не активирована)", "3": "Льготный период (изменилось железо)",
               "4": "Льготный период (неподлинная)", "5": "Уведомления: не активирована", "6": "Продлённый льготный период"}
 
@@ -238,6 +238,12 @@ def hw_fields(j):
     if "board_vendor" in j or "board_name" in j: f["board"] = short_board(t("board_vendor", 120), t("board_name", 120))
     if "board_serial" in j: f["board_serial"] = real_serial(t("board_serial", 80))
     if "os_id" in j: f["os_id"] = re.sub(r"[^A-Za-z0-9-]", "", t("os_id", 80)).lower()
+    if "parts" in j:   # 1.0.33: реестр комплектующих (в devices не пишется — rds.parts)
+        from rds.parts import normalize
+        raw = j.get("parts")
+        try: kinds = sorted({str(x.get("k")) for x in (json.loads(raw) if isinstance(raw, str) else raw or []) if isinstance(x, dict)})
+        except (ValueError, TypeError, AttributeError): kinds = []
+        f["parts"] = json.dumps({"items": normalize(raw), "kinds": kinds}, ensure_ascii=False)
     try:
         ram = int(float(j.get("ram") or 0))
         if ram > 0: f["hw_ram"] = f"{round(ram / 1024 ** 3)} ГБ" if ram >= 1024 ** 3 else f"{ram // 1024 ** 2} МБ"
@@ -337,12 +343,25 @@ def _win_key(v):
     try: k = json.loads(v or "{}"); return k.get("win_key") or k.get("win_part") or ""
     except (ValueError, AttributeError): return ""
 
+def _parts_vote(i, f):
+    try: items = json.loads(f.get("parts") or "{}").get("items") or []
+    except (ValueError, AttributeError): items = []
+    if not items: return 0, 0
+    from rds.parts import vote
+    return vote(i, items)
+
 def same_pc(r, f):
     """Плата и процессор/MAC сменились разом. Тот же ли это ПК (та же ОС на новом железе) или другой компьютер?
     → ("swap" | "foreign" | "ask", пояснение). Главное — ID установки ОС; без него — диск, пользователи, ключ Windows, программы."""
     ro, fo = r["os_id"] or "", f.get("os_id") or ""
-    if ro and fo: return ("swap", "та же установка ОС") if ro == fo else ("foreign", "другая установка ОС и другая плата")
+    ps, po = _parts_vote(r["id"], f)
+    if ro and fo:
+        if ro == fo: return "swap", "та же установка ОС"
+        if ps and not po: return "ask", f"другая установка ОС и плата, но {ps} дет. (диски/память) этого ПК"   # переустановка + новая плата
+        return "foreign", "другая установка ОС и другая плата" + (f"; {po} дет. числятся за другим ПК" if po else "")
     same, diff = [], []
+    if ps and not po: same.append("диски/память этого ПК")
+    if po and not ps: diff.append("детали другого ПК")
     def cmp(name, a, b):
         if a and b: (same if a == b else diff).append(name)
     cmp("системный диск", r["disk"] or "", f.get("disk") or "")
@@ -389,10 +408,17 @@ def apply_hw(i, f, guard=True):
                     elif old and f[k] != old: changes.append((k, old, f[k]))
             for k, old, new in changes:
                 c.execute("insert into hw_history(id, ts, field, old, new) values(?,?,?,?,?)", (i, now(), k, old, new))
+    pj = f.pop("parts", None)
     if "software" in f:
         try: f["sw_count"] = len(json.loads(f["software"] or "[]"))
         except (ValueError, TypeError): f["sw_count"] = 0
     upsert(i, **f)
+    if pj:
+        try:
+            d = json.loads(pj); from rds.parts import sync
+            pe = sync(i, d.get("items") or [], d.get("kinds") or [])
+            if "moved" in pe: changes.append(("parts", "", ""))
+        except Exception as e: print(f"[parts] {i}: {e}", flush=True)
     if changes: print(f"[hw] {i}: изменилось {[k for k, _, _ in changes]}", flush=True)
     return [k for k, _, _ in changes]
 

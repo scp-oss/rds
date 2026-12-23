@@ -388,8 +388,22 @@ if [ -n "${RD_HW_TASK:-}" ] && [ "$(id -u)" = 0 ]; then
   done
 fi
 PRJ=$(printers); SCJ=$(scanners); AVJ=$(antivirus); SWJ=$(software)
-J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","board_serial":"%s","os_id":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","ram_mods":"%s","ram_slots":"%s","bt_name":"%s","bt_state":"%s"}' \
-  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$BSER")" "$(js "$OSID")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$RMODS")" "$(js "$RSLOTS")" "$(js "$BTN")" "$BTS")
+# 1.0.33: реестр комплектующих — серийники платы, дисков (не USB), планок памяти и физических сетевых карт (у процессоров серийника нет)
+PARTS=$( {
+  [ -n "$BSER" ] && printf 'board\t%s %s\t%s\t\n' "$BV" "$BN" "$BSER"
+  if [ "$(uname -s)" = Darwin ]; then
+    system_profiler SPNVMeDataType SPSerialATADataType 2>/dev/null | awk -F': ' '/^ *Model:/{m=$2} /^ *Serial Number:/{if(m!="")printf "disk\t%s\t%s\t\n", m, $2; m=""}'
+  else
+    lsblk -dn -b -P -o TYPE,TRAN,SERIAL,SIZE,MODEL 2>/dev/null | awk -F'"' '$2=="disk" && $4!="usb" && $6!="" {printf "disk\t%s\t%s\t%s\n", $10, $6, $8}'
+    command -v dmidecode >/dev/null 2>&1 && dmidecode -t 17 2>/dev/null | awk -F': ' 'BEGIN{RS=""} /Serial Number:/ && !/Size: No Module/ {
+      ma=pn=sn=sz=lc=""; n=split($0, L, "\n"); for(i=1;i<=n;i++){ split(L[i], kv, ": "); k=kv[1]; gsub(/^[ \t]+/, "", k)
+        if(k=="Manufacturer")ma=kv[2]; else if(k=="Part Number")pn=kv[2]; else if(k=="Serial Number")sn=kv[2]; else if(k=="Size")sz=kv[2]; else if(k=="Locator")lc=kv[2] }
+      gsub(/ +$/, "", pn); printf "ram\t%s %s\t%s\t%s@%s\n", ma, pn, sn, sz, lc }'
+    for n in /sys/class/net/*; do [ -e "$n/device" ] || continue; printf 'nic\t%s\t%s\t\n' "$(basename "$n")" "$(cat "$n/address" 2>/dev/null)"; done
+  fi; } 2>/dev/null | awk -F'\t' 'function e(v){gsub(/[\001-\037]/, "", v); gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); return v}
+    {printf "%s{\"k\":\"%s\",\"m\":\"%s\",\"s\":\"%s\",\"x\":\"%s\"}", (c++?",":"["), e($1), e($2), e($3), e($4)} END{if(c)printf "]"; else printf "[]"}')
+J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","board_serial":"%s","os_id":"%s","parts":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","ram_mods":"%s","ram_slots":"%s","bt_name":"%s","bt_state":"%s"}' \
+  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$BSER")" "$(js "$OSID")" "$(js "$PARTS")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$RMODS")" "$(js "$RSLOTS")" "$(js "$BTN")" "$BTS")
 post() { if command -v curl >/dev/null 2>&1; then curl -fsS -m 20 -H 'Content-Type: application/json' -d "$J" "$1/api/rds/hwinfo"; else wget -qO- -T 20 --header='Content-Type: application/json' --post-data="$J" "$1/api/rds/hwinfo"; fi; }
 if HR=$(post "$API" 2>/dev/null) || HR=$(post "$BASE" 2>/dev/null); then
   akey_save "$HR"

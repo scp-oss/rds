@@ -92,13 +92,16 @@ async def register(req: Request):
 @router.post("/api/rds/hwinfo")
 async def hwinfo(req: Request):
     """Обновить железо/IP/MAC уже установленного ПК без переустановки RustDesk (команда «обновить данные»)."""
-    j = await body_json(req)
+    j = await body_json(req); ipf = ip_fields(req)
+    return await asyncio.to_thread(_hwinfo_sync, j, ipf)   # 1.0.33: разбор отчёта и запись — не в цикле событий
+
+def _hwinfo_sync(j, ipf):
     i = str(j.get("id", ""))
     if not ID_RX.match(i): raise HTTPException(400, "bad id")
     with db() as c: known = c.execute("select 1 from devices where id=?", (i,)).fetchone()
     if not known: raise HTTPException(404, "ПК с таким ID нет в панели — установите RustDesk с rd01")
     i, nk = agent_auth(j, bind=True)
-    f = hw_fields(j); f.update({k: v for k, v in ip_fields(req).items() if k == "ext_ip" and "ext_ip" not in f})
+    f = hw_fields(j); f.update({k: v for k, v in ipf.items() if k == "ext_ip" and "ext_ip" not in f})
     ch = apply_hw(i, f)
     if "software" in f: _learn_names(i, f["software"])
     threading.Thread(target=ad_person, args=(i,), daemon=True).start()
