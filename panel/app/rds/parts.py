@@ -144,3 +144,34 @@ def parts_search(req: Request, q: str = ""):
         ev = _ev_view(c, c.execute("select e.*, p.kind, p.model, p.serial from part_events e join parts p on p.id=e.part_id "
                                    "where e.ev='moved' order by e.ts desc, e.id desc limit 100").fetchall())
     return {"q": "", "moved": ev}
+
+# Сроки хранения (1.0.33): журналы не растут бесконечно и на 10 000 ПК. Раз в сутки, один процесс (замок в Postgres).
+HIST_DAYS = int(E("RDS_HW_HISTORY_DAYS", "1095") or 1095)   # история железа и перемещения деталей — 3 года
+HIST_PER_PC = 300                                              # и не больше 300 последних записей на ПК
+GONE_DAYS = 365                                                # снятая деталь, не появлявшаяся год, — из реестра (события остаются до срока)
+
+def retention():
+    t = now(); out = {}
+    with db() as c:
+        if not c.execute("select pg_try_advisory_xact_lock(7133)").fetchone()["pg_try_advisory_xact_lock"]: return {}
+        out["hw_history"] = c.execute("delete from hw_history where ts < ?", (t - HIST_DAYS * 86400,)).rowcount
+        out["hw_history_cap"] = c.execute("""delete from hw_history h using (select ctid from (select ctid, row_number() over (partition by id order by ts desc) n
+            from hw_history) z where n > ?) x where h.ctid = x.ctid""", (HIST_PER_PC,)).rowcount
+        out["part_events"] = c.execute("delete from part_events where ts < ?", (t - HIST_DAYS * 86400,)).rowcount
+        out["parts"] = c.execute("delete from parts p where removed_at > 0 and removed_at < ? and not exists (select 1 from part_events e where e.part_id=p.id)",
+                                 (t - GONE_DAYS * 86400,)).rowcount
+    if any(out.values()): print("[retention] " + ", ".join(f"{k} −{v}" for k, v in out.items() if v), flush=True)
+    return out
+
+def _ret_loop():
+    import time as _t
+    _t.sleep(300)
+    while True:
+        try: retention()
+        except Exception as e: print(f"[retention] {e}", flush=True)
+        _t.sleep(86400)
+
+def start_background():
+    if E("RDS_ROLE", "") == "agent" or E("RDS_NO_BUILDER"): return
+    import threading
+    threading.Thread(target=_ret_loop, daemon=True).start()
