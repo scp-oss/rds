@@ -30,12 +30,27 @@ impl Ctx {
     }
     pub fn stop(&self) -> bool { self.cancel.load(Ordering::Relaxed) || self.timed_out.load(Ordering::Relaxed) }
     pub fn logln(&self, s: &str) {
-        let s = s.trim_end(); if s.is_empty() { return; }
+        let s = last_cr(s); let s = s.trim_end(); if s.is_empty() { return; }
         let mut l = self.log.lock().unwrap(); l.push_str(s); l.push('\n');
         if l.len() > 60_000 { let cut = l.len() - 30_000; let cut = (cut..l.len()).find(|i| l.is_char_boundary(*i)).unwrap_or(cut); l.drain(..cut); l.insert_str(0, "...\n"); }
     }
     pub fn set_prog(&self, stage: &str, pct: i64, eta: i64, t0: u64, text: &str) {
         *self.prog.lock().unwrap() = format!("{stage}|{pct}|{eta}|{t0}|{text}");
+    }
+}
+/// Строка с \r внутри (прогресс dpkg/curl/winget перерисовывает себя) — как в терминале: остаётся последний непустой кусок.
+pub fn last_cr(s: &str) -> &str {
+    if !s.contains('\r') { return s; }
+    s.split('\r').rev().find(|x| !x.trim().is_empty()).unwrap_or("")
+}
+#[cfg(test)]
+mod cr_tests {
+    use super::last_cr;
+    #[test] fn cr() {
+        assert_eq!(last_cr("plain"), "plain");
+        assert_eq!(last_cr("Чтение базы данных … 5%\rЧтение базы данных … 100%\rЧтение базы данных … 312 файлов"), "Чтение базы данных … 312 файлов");
+        assert_eq!(last_cr("10%\r50%\r100%\r"), "100%");
+        assert_eq!(last_cr("\r\r"), "");
     }
 }
 pub fn unix_now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }

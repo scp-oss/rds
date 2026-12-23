@@ -1423,6 +1423,7 @@ dependencies = [
 [[package]]
 name = "prism-engine"
 version = "1.4.2"
+source = "git+https://github.com/FortoGraphy/prism-download-manager?rev=79916ec5301fed888f890aac2273a8762827da86#79916ec5301fed888f890aac2273a8762827da86"
 dependencies = [
  "aes",
  "base64 0.22.1",
