@@ -14,7 +14,7 @@ akey_save() { [ "$AKC" = 1 ] || return 0; K=$(printf '%s' "$1" | sed -n 's/.*"ak
   mkdir -p "$AKDIR" && (umask 077; printf '%s' "$K" > "$AKF.tmp") && mv -f "$AKF.tmp" "$AKF" && chmod 600 "$AKF" && AK="$K"; }
 js() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 say() { [ -n "${RD_HW_TASK:-}" ] || echo "$*"; }
-GMEM=""; BV=""; BN=""; CORES=""; THR=""; RTYPE=""; RMODS=""; RSLOTS=""; BTN=""; BTS=""; CPU=""; GPU=""; RAM=""; DISK=""; NT=""; SPD=""; NICN=""; MAC=""; LIP=""; USERS=""; LOGGED=""; ID="${RD_ID:-}"; PR=""
+GMEM=""; BV=""; BN=""; BSER=""; OSID=""; CORES=""; THR=""; RTYPE=""; RMODS=""; RSLOTS=""; BTN=""; BTS=""; CPU=""; GPU=""; RAM=""; DISK=""; NT=""; SPD=""; NICN=""; MAC=""; LIP=""; USERS=""; LOGGED=""; ID="${RD_ID:-}"; PR=""
 arp_mac() { ping -c 1 -W 1 "$1" >/dev/null 2>&1 || ping -c 1 -t 1 "$1" >/dev/null 2>&1
   { ip neigh show "$1" 2>/dev/null; arp -n "$1" 2>/dev/null; } | grep -oiE '([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}' | head -1 | tr 'A-F' 'a-f'; }
 get() { if command -v curl >/dev/null 2>&1; then curl -fsSL -m 60 "$1"; else wget -qO- -T 60 "$1"; fi; }
@@ -305,6 +305,8 @@ if [ "$(uname -s)" = Darwin ]; then
   # VRAM только у дискретных видеокарт («VRAM (Total): 4 GB»); у Apple Silicon память общая — не показываем
   GMEM=$(printf '%s\n' "$SPD_DISP" | awk -F': ' '/Chipset Model:/{if(n++)printf "; "} /VRAM \((Total|Dynamic, Max)\):/{split($2,a," "); v=a[1]*(a[2]=="GB"?1073741824:1048576); printf "%.0f", v}')
   BV=Apple; BN=$(sysctl -n hw.model 2>/dev/null)
+  BSER=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformSerialNumber/{print $4; exit}')
+  OSID=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4; exit}')
   SPBT=$(system_profiler SPBluetoothDataType 2>/dev/null)
   if [ -n "$SPBT" ]; then BTN=$(printf '%s\n' "$SPBT" | awk -F': ' '/Chipset:/{print $2; exit}'); BTN=${BTN:-Bluetooth}
     case "$(printf '%s\n' "$SPBT" | awk -F': ' '/State:/{print $2; exit}')" in On*) BTS=ok;; Off*) BTS=disabled;; *) BTS=ok;; esac
@@ -341,6 +343,7 @@ else
            command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{printf "%.0f\n", $1*1048576}'; } 2>/dev/null \
          | awk '$1>1073741824{printf "%s%s", (n++?"; ":""), $1}')
   BV=$(cat /sys/class/dmi/id/board_vendor 2>/dev/null); BN=$(cat /sys/class/dmi/id/board_name 2>/dev/null)
+  BSER=$(cat /sys/class/dmi/id/board_serial 2>/dev/null); OSID=$(cat /etc/machine-id 2>/dev/null)   # серийник платы (читает root) и ID установки ОС
   # Bluetooth: адаптер = /sys/class/bluetooth/hciN; выключен = rfkill soft/hard block
   H0=$(ls -d /sys/class/bluetooth/hci* 2>/dev/null | head -1)
   if [ -n "$H0" ]; then
@@ -385,8 +388,8 @@ if [ -n "${RD_HW_TASK:-}" ] && [ "$(id -u)" = 0 ]; then
   done
 fi
 PRJ=$(printers); SCJ=$(scanners); AVJ=$(antivirus); SWJ=$(software)
-J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","ram_mods":"%s","ram_slots":"%s","bt_name":"%s","bt_state":"%s"}' \
-  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$RMODS")" "$(js "$RSLOTS")" "$(js "$BTN")" "$BTS")
+J=$(printf '{%s,"id":"%s","cpu":"%s","gpu":"%s","ram":"%s","disk":"%s","nic_type":"%s","nic_mbps":"%s","nic_name":"%s","mac":"%s","local_ip":"%s","users":"%s","logged_user":"%s","printers":"%s","scanners":"%s","antivirus":"%s","software":"%s","gpu_mem":"%s","board_vendor":"%s","board_name":"%s","board_serial":"%s","os_id":"%s","cpu_cores":"%s","cpu_threads":"%s","ram_type":"%s","ram_mods":"%s","ram_slots":"%s","bt_name":"%s","bt_state":"%s"}' \
+  "$(auth)" "$ID" "$(js "$CPU")" "$(js "$GPU")" "$(js "$RAM")" "$(js "$DISK")" "$NT" "$(js "$SPD")" "$(js "$NICN")" "$(js "$MAC")" "$(js "$LIP")" "$(js "$USERS")" "$(js "$LOGGED")" "$(js "$PRJ")" "$(js "$SCJ")" "$(js "$AVJ")" "$(js "$SWJ")" "$(js "$GMEM")" "$(js "$BV")" "$(js "$BN")" "$(js "$BSER")" "$(js "$OSID")" "$(js "$CORES")" "$(js "$THR")" "$(js "$RTYPE")" "$(js "$RMODS")" "$(js "$RSLOTS")" "$(js "$BTN")" "$BTS")
 post() { if command -v curl >/dev/null 2>&1; then curl -fsS -m 20 -H 'Content-Type: application/json' -d "$J" "$1/api/rds/hwinfo"; else wget -qO- -T 20 --header='Content-Type: application/json' --post-data="$J" "$1/api/rds/hwinfo"; fi; }
 if HR=$(post "$API" 2>/dev/null) || HR=$(post "$BASE" 2>/dev/null); then
   akey_save "$HR"

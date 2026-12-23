@@ -45,8 +45,10 @@ function Get-HwInfo {
         } else { $h.bt_state = 'none' }
     } catch {}
     # motherboard: vendor + product from the board's SMBIOS data
-    $h.board_vendor = ''; $h.board_name = ''
-    try { $bb = @(Get-WmiObject Win32_BaseBoard)[0]; $h.board_vendor = ([string]$bb.Manufacturer).Trim(); $h.board_name = ([string]$bb.Product).Trim() } catch {}
+    $h.board_vendor = ''; $h.board_name = ''; $h.board_serial = ''; $h.os_id = ''
+    try { $bb = @(Get-WmiObject Win32_BaseBoard)[0]; $h.board_vendor = ([string]$bb.Manufacturer).Trim(); $h.board_name = ([string]$bb.Product).Trim(); $h.board_serial = ([string]$bb.SerialNumber).Trim() } catch {}
+    # ID this Windows installation (MachineGuid): together with the board serial tells a hardware swap from another PC
+    try { $h.os_id = ([string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid).Trim() } catch {}
     # CPU cores / threads (all sockets)
     $h.cpu_cores = ''; $h.cpu_threads = ''
     try { $co = 0; $th = 0; foreach ($p in @(Get-WmiObject Win32_Processor)) { $co += [int]$p.NumberOfCores; $th += [int]$p.NumberOfLogicalProcessors }
@@ -387,7 +389,7 @@ function Get-ScannersJson {
     } catch {}
     return ('[' + ($items -join ',') + ']')
 }
-function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'cpu_cores', 'cpu_threads', 'ram_type', 'ram_mods', 'ram_slots', 'bt_name', 'bt_state', 'win_key', 'win_bios', 'win_part', 'win_pid', 'off_key', 'off_part', 'off_pid')) {
+function HwJson($h, $keys = @('cpu', 'gpu', 'ram', 'disk', 'nic_type', 'nic_mbps', 'nic_name', 'mac', 'local_ip', 'users', 'logged_user', 'act_status', 'act_channel', 'act_kms', 'act_grace', 'office_name', 'office_status', 'office_channel', 'office_kms', 'office_detail', 'gpu_mem', 'board_vendor', 'board_name', 'board_serial', 'os_id', 'cpu_cores', 'cpu_threads', 'ram_type', 'ram_mods', 'ram_slots', 'bt_name', 'bt_state', 'win_key', 'win_bios', 'win_part', 'win_pid', 'off_key', 'off_part', 'off_pid')) {
     $o = ''
     foreach ($k in $keys) { $o += (',"' + $k + '":' + (JStr ([string]$h[$k]))) }
     return $o

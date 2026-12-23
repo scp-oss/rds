@@ -226,3 +226,13 @@ form.uf textarea{font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical;m
 .sfm button{text-align:left;border:0;background:none;padding:7px 10px;border-radius:6px}
 .sfm button:hover{background:rgba(127,127,127,.15)}
 #tabSoft.drop{outline:2px dashed #4285f4;outline-offset:4px;border-radius:8px}
+/* свёрнутые блоки карточки ПК (История изменений) */
+.hwhist>summary{cursor:pointer;list-style:none;user-select:none}
+.hwhist>summary::-webkit-details-marker{display:none}
+.hwhist>summary h4{display:inline-block}
+.hwhist>summary h4::before{content:"▸";display:inline-block;width:14px;transition:transform .15s}
+.hwhist[open]>summary h4::before{transform:rotate(90deg)}
+.hwhist>summary:hover h4{color:var(--acc,inherit)}
+.hwforeign{border:1px solid var(--warn);border-radius:8px;padding:10px 12px;margin:14px 0}
+.hwforeign.rej{border-color:var(--err)}
+.hwforeign>p{font-size:13px}

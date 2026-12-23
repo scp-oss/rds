@@ -150,6 +150,12 @@ with db() as c:
     c.execute("alter table devices add column if not exists agent_host text default ''")   # … и агент — видно, кто ещё на старом адресе   # 1.0.17: клиент удалён с ПК командой из панели
     # 1.0.13: «Отозвать привязку» — агент ПК отклоняется (и своим старым ключом, и общим токеном), пока администратор не разрешит привязку
     c.execute("alter table devices add column if not exists agent_revoked int default 0")
+    # 1.0.32: отчёт о железе «как с другого ПК» (сменились плата и процессор/MAC) ждёт решения администратора
+    c.execute("alter table devices add column if not exists hw_pending text default ''")
+    c.execute("alter table devices add column if not exists hw_pending_at bigint default 0")
+    c.execute("alter table devices add column if not exists hw_pending_why text default ''")   # почему отложено/отклонено; rejected:… — отклонено само
+    c.execute("alter table devices add column if not exists board_serial text default ''")    # серийный номер материнской платы
+    c.execute("alter table devices add column if not exists os_id text default ''")           # ID установки ОС: MachineGuid / machine-id / IOPlatformUUID
     # 1.0.13: админы групп и права внутри группы (действуют только на ПК этой группы); отдельные таблицы —
     # правка состава группы (delete+insert в user_groups) их не стирает, действуют, пока пользователь в группе
     c.execute("create table if not exists group_admins(username text, group_name text, primary key(username, group_name))")

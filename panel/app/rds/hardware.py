@@ -7,8 +7,9 @@ from fastapi import Request
 from fastapi import APIRouter
 from rds.config import API_URL, CLIENT_URL
 from rds.db import db
-from rds.util import clip, now
-from rds.panel_auth import need_perm, perm_devices, perms
+from rds.util import body_json, clip, now
+from rds.security import _ip, admin_log, csrf, session_user
+from rds.panel_auth import admin_only, need_perm, perm_devices, perms
 from rds.client_api import upsert
 from rds.netinfo import ip_ok, is_private, isp_name, isp_on
 
@@ -235,6 +236,8 @@ def hw_fields(j):
     if "gpu" in j: f["gpu"] = short_gpu(t("gpu", 300))
     if "gpu_mem" in j: f["gpu_mem"] = "; ".join(fmt_vram(x) for x in str(j.get("gpu_mem") or "").split(";")) if str(j.get("gpu_mem") or "").strip(" ;") else ""
     if "board_vendor" in j or "board_name" in j: f["board"] = short_board(t("board_vendor", 120), t("board_name", 120))
+    if "board_serial" in j: f["board_serial"] = real_serial(t("board_serial", 80))
+    if "os_id" in j: f["os_id"] = re.sub(r"[^A-Za-z0-9-]", "", t("os_id", 80)).lower()
     try:
         ram = int(float(j.get("ram") or 0))
         if ram > 0: f["hw_ram"] = f"{round(ram / 1024 ** 3)} ГБ" if ram >= 1024 ** 3 else f"{ram // 1024 ** 2} МБ"
@@ -311,12 +314,65 @@ def _merge_list(field, old_text, new_text):
     new.sort(key=lambda x: (not x.get("default"), str(x.get("name", "")).lower()))
     return json.dumps(new, ensure_ascii=False)
 
-def apply_hw(i, f):
-    """Записать данные сборщика; изменения отслеживаемых полей (не первое заполнение) — в hw_history."""
+FOREIGN_SHOW = ("board", "hw_cpu", "mac", "hw_ram", "gpu", "nic", "disk")
+
+def looks_foreign(r, f):
+    """Сразу сменились материнская плата и процессор или MAC — похоже, отчёт пришёл с другого компьютера
+    (тот же ID RustDesk на чужом ПК, перенесённый диск, клон). Замену одной платы/диска это не задевает."""
+    def ch(k): return bool(r[k]) and bool(f.get(k)) and str(f[k]) != str(r[k])
+    if r["board_serial"] and f.get("board_serial") == r["board_serial"]: return False   # та же плата
+    return ch("board") and (ch("hw_cpu") or ch("mac") or ch("board_serial"))
+
+JUNK_SERIAL = re.compile(r"^(|0+|1234567890|none|n/?a|default string|to be filled by o\.?e\.?m\.?|system serial number|base board serial number|not (applicable|specified|available)|serial ?number|x+|\.+|-+)$", re.I)
+def real_serial(v):
+    """Серийник платы; заглушки производителей («Default string», «To be filled by O.E.M.») — как нет."""
+    v = " ".join(str(v or "").split())
+    return "" if JUNK_SERIAL.match(v) else v
+
+def _sw_names(v):
+    try: return {str(a.get("n", "")).lower() for a in json.loads(v or "[]") if isinstance(a, dict)}
+    except (ValueError, AttributeError): return set()
+
+def _win_key(v):
+    try: k = json.loads(v or "{}"); return k.get("win_key") or k.get("win_part") or ""
+    except (ValueError, AttributeError): return ""
+
+def same_pc(r, f):
+    """Плата и процессор/MAC сменились разом. Тот же ли это ПК (та же ОС на новом железе) или другой компьютер?
+    → ("swap" | "foreign" | "ask", пояснение). Главное — ID установки ОС; без него — диск, пользователи, ключ Windows, программы."""
+    ro, fo = r["os_id"] or "", f.get("os_id") or ""
+    if ro and fo: return ("swap", "та же установка ОС") if ro == fo else ("foreign", "другая установка ОС и другая плата")
+    same, diff = [], []
+    def cmp(name, a, b):
+        if a and b: (same if a == b else diff).append(name)
+    cmp("системный диск", r["disk"] or "", f.get("disk") or "")
+    cmp("пользователи", r["pc_users"] or "", f.get("pc_users") or "")
+    cmp("ключ Windows", _win_key(r["keys"]), _win_key(f.get("keys")))
+    a, b = _sw_names(r["software"]), _sw_names(f.get("software"))
+    if len(a) >= 10 and len(b) >= 10: (same if len(a & b) / len(a | b) >= 0.5 else diff).append("программы")
+    why = "совпали: " + (", ".join(same) or "ничего") + ("; отличаются: " + ", ".join(diff) if diff else "")
+    if len(same) >= 2 and not diff: return "swap", why
+    if not same and len(diff) >= 2: return "foreign", why
+    return "ask", why
+
+def apply_hw(i, f, guard=True):
+    """Записать данные сборщика; изменения отслеживаемых полей (не первое заполнение) — в hw_history.
+    1.0.32: отчёт «с другого ПК» не записывается, а откладывается в hw_pending до решения администратора."""
     if not f: return []
     changes = []
     with db() as c:
         r = c.execute("select * from devices where id=?", (i,)).fetchone()
+        if r and guard and looks_foreign(r, f):
+            v, why = same_pc(r, f)
+            tgt = f"{i} · {r['hostname'] or ''} · {r['board'] or ''} → {f.get('board') or ''} · {why}"
+            if v == "swap":   # та же ОС на новом железе — замена железа, записываем как обычно
+                admin_log("агент", "-", "Замена железа (та же ОС) — принято автоматически", tgt)
+            else:
+                c.execute("update devices set hw_pending=?, hw_pending_at=?, hw_pending_why=? where id=?",
+                          (json.dumps(f, ensure_ascii=False), now(), ("rejected:" if v == "foreign" else "") + why, i))
+                print(f"[hw] {i}: данные как с другого ПК — {'отклонены' if v == 'foreign' else 'ждут решения'} ({why})", flush=True)
+                admin_log("агент", "-", "Данные с другого ПК — отклонены автоматически" if v == "foreign" else "Данные как с другого ПК — ждут решения", tgt)
+                return ["hw_rejected" if v == "foreign" else "hw_pending"]
         if r:
             keys = r.keys()
             for k in ("printers", "scanners"):
@@ -343,6 +399,27 @@ def added_info(r):
     if not by: how = "по общей ссылке группы " + r["invited_via"][1:] if (r["invited_via"] or "").startswith("#") else ("установщиком RustDesk" if r["source"] == "installer" else "")
     with db() as c: n = c.execute("select display_name from users where username=?", (by,)).fetchone() if by else None
     return {"added_at": int(r["first_seen"] or r["installed_at"] or 0), "added_by": by, "added_name": (n[0] if n else "") or "", "added_how": how}
+
+def _pending_view(r):
+    try: p = json.loads(r["hw_pending"] or "{}")
+    except ValueError: p = {}
+    return [{"field": HW_TRACK.get(k, k), "old": r[k] or "", "new": str(p.get(k) or "")} for k in FOREIGN_SHOW if k in p and str(p.get(k) or "") != str(r[k] or "")]
+
+@router.post("/admin/api/devices/{i}/hw_pending")
+async def hw_pending_decide(i: str, req: Request):
+    """Решение по отложенному отчёту: accept — это тот же ПК (замена железа), записать; иначе — чужой ПК, отбросить."""
+    admin_only(req); csrf(req); j = await body_json(req); u = session_user(req) or {}
+    with db() as c:
+        r = c.execute("select hostname, hw_pending from devices where id=?", (i,)).fetchone()
+        if not r: raise HTTPException(404)
+        if not r["hw_pending"]: return {"ok": True, "changed": []}
+        try: f = json.loads(r["hw_pending"])
+        except ValueError: f = {}
+        c.execute("update devices set hw_pending='', hw_pending_at=0, hw_pending_why='' where id=?", (i,))
+    acc = bool(j.get("accept"))
+    ch = apply_hw(i, f, guard=False) if acc and f else []
+    admin_log(u["username"] if u else "admin", _ip(req), "Данные железа: " + ("приняты (замена железа)" if acc else "отклонены (чужой ПК)"), f"{i} · {r['hostname'] or ''}")
+    return {"ok": True, "accepted": acc, "changed": ch}
 
 @router.get("/admin/api/devices/{i}/hw")
 def device_hw(i: str, req: Request):
@@ -371,6 +448,8 @@ def device_hw(i: str, req: Request):
             "from_rustdesk": not d.get("hw_cpu"),
             "agent_bound": bool(r["agent_key_sha"]), "agent_bind_open": int(r["agent_bind_until"] or 0) > now(), "agent_revoked": bool(r["agent_revoked"]),
             "invited_by": r["invited_by"] or "", "invited_via": r["invited_via"] or "", "invited_at": int(r["invited_at"] or 0),
+            "hw_pending": _pending_view(r), "hw_pending_at": int(r["hw_pending_at"] or 0) if r["hw_pending"] else 0,
+            "hw_pending_why": (r["hw_pending_why"] or "").removeprefix("rejected:"), "hw_rejected": (r["hw_pending_why"] or "").startswith("rejected:"),
             "cmd": r["cmd"] or "", "removed_at": int(r["removed_at"] or 0), "pending": int(r["pending"] or 0),
             "agent_host": r["agent_host"] or "", "rd_host": r["rd_host"] or "", "api_host": urlparse(API_URL).netloc.lower(),
             **added_info(r),
