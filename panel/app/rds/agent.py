@@ -252,7 +252,8 @@ def _rds_poll(i, j):
             return {"cmd": "hw", **ver}
         if cmd != "update":
             job = _next_job(c, i)
-            return {"job": job, **ver} if job else ver
+            out = {**ver, **poll_info(c, i)}   # 1.0.34: запрос на удалённый сеанс / открытый сеанс
+            return {"job": job, **out} if job else out
         c.execute("update devices set cmd='running', cmd_at=? where id=?", (str(now()), i))
     return {"cmd": "update", "version": current_version() or ""}
 
@@ -282,7 +283,8 @@ async def rds_cmdresult(req: Request):
 def _link():
     """Имена из модулей, которые загружаются позже этого (нужны только при вызове функций).
     Вызывается из main.py, когда загружены все модули: так нет круговых импортов."""
-    global _learn_names, _next_job, ad_person, consume_invite, dead_invite_info, dl_group_for, pub_target, req_ip
+    global _learn_names, _next_job, poll_info, ad_person, consume_invite, dead_invite_info, dl_group_for, pub_target, req_ip
     from rds.invite import consume_invite, dead_invite_info, dl_group_for, pub_target, req_ip
     from rds.devices import ad_person
     from rds.software import _learn_names, _next_job
+    from rds.remote import poll_info

@@ -44,6 +44,7 @@ MODULES = [
     'plugins',        # плагины-действия
     'soft',           # хранилище ПО: файлы для заданий и админки
     'own_installer',  # личный установщик администратора
+    'remote',         # удалённые команды по разрешению пользователя ПК (Claude)
 ]
 _m = {n: importlib.import_module(f"rds.{n}") for n in MODULES}
 for _n in MODULES:

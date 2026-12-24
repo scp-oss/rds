@@ -101,6 +101,7 @@ pub async fn run(once: bool) {
 }
 
 async fn handle(api: &Arc<crate::api::Api>, r: &Value, me: &str, agv_key: &str, hwv_key: &str, hwv_tried: &mut (String, Instant)) {
+    crate::remote::on_poll(api, r).await;   // 1.0.34: запрос на удалённый сеанс / открытый сеанс (плагин «Claude»)
     let cmd = r.get("cmd").and_then(|x| x.as_str()).unwrap_or("");
     match cmd {
         #[cfg(windows)]

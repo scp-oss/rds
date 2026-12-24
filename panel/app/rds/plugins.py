@@ -98,7 +98,7 @@ def plugins_load():
             except Exception as e:
                 print(f"[plugin] {f.name}: {e}", flush=True)
     for pid, (p, src, f) in PLUGINS_ALL.items():
-        if setting("plugin_off_" + pid, "1" if src == "upload" else "0") == "1": continue   # загруженный — выключен, пока не включат
+        if setting("plugin_off_" + pid, "1" if src == "upload" or p.get("default_off") else "0") == "1": continue   # 1.0.34: default_off — встроенный, но выключен, пока не включат   # загруженный — выключен, пока не включат
         PLUGINS[pid] = p
         PERM_KEYS["plugin:" + pid] = p.get("perm") or ("Плагин «" + p.get("title", pid) + "»")
 plugins_load()

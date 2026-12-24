@@ -8,6 +8,7 @@ mod log;
 mod run;
 mod uninst;
 mod agent;
+mod remote;
 #[cfg(windows)]
 mod winsvc;
 

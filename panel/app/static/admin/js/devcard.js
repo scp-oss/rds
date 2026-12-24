@@ -1,3 +1,4 @@
+const HWX=[];   // 1.0.34: плагины интерфейса добавляют свои блоки в карточку ПК: HWX.push((d, root) => …)
 // RDS-панель, админка: окна устройства: питание, ключи, железо, пароль, действия.
 // Обычный скрипт (общая область видимости с остальными частями); порядок подключения — в templates/admin.html.
 // обратный отсчёт до выключения/перезагрузки: команду ПК забирает раз в минуту, затем Windows ждёт 30 с, Linux/macOS — 1 мин
@@ -86,7 +87,7 @@ async function openHw(id){const [d,pt]=await Promise.all([api('/admin/api/device
  <h4>Обновить данные без переустановки RustDesk</h4><p style="margin:0 0 8px"><button class="p" id="hwRefresh" ${CAN('refresh')?'':'hidden'} data-id="${e(d.id)}" title="Агент на ПК соберёт данные заново в течение минуты">⟳ Обновить данные сейчас</button> <span class="mut">— через агента, без команды на ПК (агент уже установлен)</span></p><p class="mut" style="margin:0 0 4px">Выполнить на этом ПК один раз (от администратора) — заодно включится автообновление при загрузке и каждые 12 ч:</p>
  <div class="cmdl"><span class="mut" style="width:62px">Windows</span><code>${e(d.cmd_win)}</code><button data-cp="${e(d.cmd_win)}">⧉</button></div>
  <div class="cmdl"><span class="mut" style="width:62px">Linux/Mac</span><code>${e(d.cmd_unix)}</code><button data-cp="${e(d.cmd_unix)}">⧉</button></div>`;
- $('#hwm').classList.add('on')}
+ HWX.forEach(f=>{try{f(d,$('#hwc'))}catch(_){}});$('#hwm').classList.add('on')}
 $('#hwx').onclick=()=>$('#hwm').classList.remove('on');
 // 1.0.18: карантин — принять / отклонить из строки ПК
 $('#tb').addEventListener('click',async e=>{const b=e.target.closest('button[data-c="qacc"],button[data-c="qrej"]');if(!b)return;e.stopPropagation();const id=b.dataset.id,x=all.find(y=>y.id==id)||{},nm=x.hostname||id;
