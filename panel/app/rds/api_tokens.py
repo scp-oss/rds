@@ -35,14 +35,15 @@ def api_tokens_list(req: Request):
         else: rows = [dict(r) for r in c.execute(f"select {COLS} from api_tokens where username=? order by id desc", (u["username"],))]
     return {"tokens": rows, "now": now(), "admin": bool(u["is_admin"])}
 
-SCOPE_RU = {"read": "только чтение", "write": "чтение и запись", "bind": "чтение + привязка агентов"}
+SCOPE_RU = {"read": "только чтение", "write": "чтение и запись", "bind": "чтение + привязка агентов",
+            "write_bind": "чтение и запись + привязка агентов"}
 
 @router.post("/admin/api/api-tokens")
 async def api_tokens_create(req: Request):
     u = _who(req); csrf(req)
     stepup(req, "создание API-токена"); j = await body_json(req)
-    note = str(j.get("note") or "").strip()[:200]; scope = j.get("scope") if j.get("scope") in ("write", "bind") else "read"
-    if scope == "bind" and not u["is_admin"]: raise HTTPException(403, "Токен для привязки агентов — только администратору")
+    note = str(j.get("note") or "").strip()[:200]; scope = j.get("scope") if j.get("scope") in ("write", "bind", "write_bind") else "read"
+    if scope in ("bind", "write_bind") and not u["is_admin"]: raise HTTPException(403, "Токен для привязки агентов — только администратору")
     try: days = max(0, min(3650, int(j.get("days") or 0)))
     except (TypeError, ValueError): days = 0
     with db() as c:

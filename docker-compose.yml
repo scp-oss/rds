@@ -57,7 +57,7 @@ services:
     restart: unless-stopped
 
   panel:
-    image: ${PANEL_IMAGE:-scposs/rds-panel:1.0.34}
+    image: ${PANEL_IMAGE:-scposs/rds-panel:1.0.34.1}
     container_name: rds-panel
     environment: &panel_env
       RDS_HOST: "${RDS_HOST}"
@@ -95,7 +95,7 @@ services:
   # COMPOSE_PROFILES=agent в .env; в обратном прокси /api/rds/* → 127.0.0.1:21124 (deploy/Caddyfile.example).
   # Упал шлюз — прокси отправляет агентов в основную панель (lb_policy first).
   panel-agent:
-    image: ${PANEL_IMAGE:-scposs/rds-panel:1.0.34}
+    image: ${PANEL_IMAGE:-scposs/rds-panel:1.0.34.1}
     container_name: rds-panel-agent
     profiles: ["agent"]
     command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "21124", "--workers", "${AGENT_WORKERS:-2}", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1", "--no-access-log"]

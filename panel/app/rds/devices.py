@@ -159,7 +159,7 @@ def device_agent_bind(i: str, req: Request):
     admin_only(req); csrf(req)
     tok = via_token(req)
     if tok:
-        if tok["scope"] != "bind": raise HTTPException(403, "Нужен API-токен с правом «привязка агентов»")
+        if tok["scope"] not in ("bind", "write_bind"): raise HTTPException(403, "Нужен API-токен с правом «привязка агентов»")
         admin_log(session_user(req)["username"], req.client.host if req.client else "", f"разрешение привязки агента (API-токен {tok['prefix']}…)", i, 1)
     else:
         stepup(req, "разрешение привязки агента")
