@@ -91,6 +91,7 @@ def _migrate():
         c.execute("""create table if not exists api_tokens(id bigserial primary key, token_sha text unique, prefix text, note text default '',
             username text, scope text default 'read', created_at bigint, expires_at bigint default 0, last_used bigint default 0,
             last_ip text default '', created_by text default '')""")
+        c.execute("alter table api_tokens add column if not exists no2fa int default 0")   # 1.0.34.2: работа с ПК по токену без кода 2FA
         c.execute("create table if not exists ab(username text primary key, data text, updated_at bigint, auto text default '[]')")
         c.execute("create table if not exists favs(username text, id text, primary key(username, id))")
         c.execute("create table if not exists groups(name text primary key, note text default '', created_at bigint)")

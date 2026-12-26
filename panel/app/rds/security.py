@@ -144,7 +144,8 @@ def api_token_user(req, tok):
     if not u["is_admin"]:   # 1.0.13: токены обычных пользователей — пока у них есть право «API-токены»
         from rds.panel_auth import perms
         if not perms(u).get("api"): return None
-    req.state.api_token = {"id": t["id"], "scope": t["scope"], "prefix": t["prefix"]}
+    req.state.api_token = {"id": t["id"], "scope": t["scope"], "prefix": t["prefix"],
+                           "no2fa": bool(int(t["no2fa"] or 0)) and t["scope"] in ("write", "write_bind")}
     if now() - int(t["last_used"] or 0) > 60:
         with db() as c: c.execute("update api_tokens set last_used=?, last_ip=? where id=?", (now(), _ip(req), t["id"]))
     return u
@@ -178,6 +179,11 @@ def admin_log(username, ip, action, target="", ok=1):
 
 def _ip(req): return req.client.host if req.client else ""
 
+# 1.0.34.2: что токен с галочкой «без кода 2FA» может делать сам: задания, каталог ПО, плагины, обновление клиента, питание.
+# Всё остальное (пользователи, права, настройки, AD, ключи агентов, токены, копии, любые удаления) по токену закрыто всегда.
+TOKEN_NO2FA = frozenset(("задание ПО", "каталог ПО: изменение", "каталог ПО: файл установщика", "загрузка плагина", "включение плагина",
+                         "обновление RustDesk на ПК", "обновление RustDesk на ПК (несколько)", "выключение/перезагрузка ПК"))
+
 def stepup(req, action):
     """Опасное действие (задания ПО, питание, пользователи, права, настройки, AD, ключи агентов, установщик со входом).
     У администратора с 2FA — нужен код не старше ELEV_TTL (после входа с кодом окно уже открыто);
@@ -185,6 +191,8 @@ def stepup(req, action):
     u = session_user(req)
     target = req.url.path
     if via_token(req):
+        if via_token(req).get("no2fa") and u["is_admin"] and action in TOKEN_NO2FA:
+            admin_log(u["username"], _ip(req), action + " (API-токен " + via_token(req)["prefix"] + "…, без кода 2FA)", target, 1); return
         admin_log(u["username"], _ip(req), action + " (API-токен " + via_token(req)["prefix"] + "…)", target, 0)
         raise HTTPException(403, "Это действие требует подтверждения кодом 2FA и по API-токену недоступно")
     if u["totp_on"]:
